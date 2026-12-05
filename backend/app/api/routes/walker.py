@@ -6,7 +6,6 @@ from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from app.services import walker_service
-from app.services.realtime import broadcast_stats
 from app.services.session import SessionService, SessionServiceError
 from app.services.state_store import get_state_store
 from app.services.walker_service import WalkerError
@@ -24,6 +23,8 @@ class WalkBody(BaseModel):
     json_format: str = Field("flat", min_length=1)
     timeout_ms: int = Field(2000, ge=500, le=10000)
     retries: int = Field(1, ge=0, le=5)
+    bulk: bool = True
+    max_repetitions: int = Field(10, ge=1, le=50)
 
 
 def _require_auth(token: str | None) -> None:
@@ -52,13 +53,12 @@ async def execute_walk(
             json_format=body.json_format,
             timeout_ms=body.timeout_ms,
             retries=body.retries,
+            bulk=body.bulk,
+            max_repetitions=body.max_repetitions,
             settings=get_settings(),
             state=get_state_store(),
             runtime_service=get_runtime_service(),
         )
     except WalkerError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    # R-2: keep the dashboard walk cards live over WS — the walk stats were
-    # only refreshed on page re-entry without a route-level broadcast.
-    await broadcast_stats(settings=get_settings())
     return result
