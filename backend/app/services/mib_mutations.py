@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from app.services.bundles import (
 )
 
 _LOG_PREVIEW_LIMIT = 12
+_VALID_MIB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 
 
 def _normalized_names(values: list[Any] | None) -> list[str]:
@@ -135,6 +137,23 @@ class ShellMibMutationService:
         self.apply_upload_batch_policy(payload, policy=payload["dependency_fetch"])
         return payload
 
+    def _rollback_uploaded_files(
+        self,
+        written: list[tuple[Path, bytes | None]],
+    ) -> None:
+        for target, previous_bytes in reversed(written):
+            try:
+                if previous_bytes is None:
+                    if target.exists():
+                        target.unlink()
+                    self.prune_empty_upload_dirs(target.parent)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(previous_bytes)
+            except OSError:
+                pass
+        self.reset_source_caches()
+
     def save_uploaded_mibs(
         self,
         uploaded: list[tuple[str, bytes]],
@@ -167,6 +186,7 @@ class ShellMibMutationService:
         compile_mode_label = "partial" if str(compile_mode).strip().lower() == "partial" else "full"
         received_file_count = len(uploaded)
         saved_files: list[str] = []
+        written_files: list[tuple[Path, bytes | None]] = []
         target_group = self.normalize_source_group(source_group)
         target_dir = self.upload_dir() / Path(target_group)
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -175,8 +195,10 @@ class ShellMibMutationService:
             if not target_relative_path:
                 continue
             target = self.uploaded_target_path(target_relative_path)
+            previous_bytes = target.read_bytes() if target.exists() and target.is_file() else None
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
+            written_files.append((target, previous_bytes))
             saved_files.append(target_relative_path)
         self.reset_source_caches()
         mib_names = self.compile_target_mib_names(selected_targets)
@@ -222,6 +244,7 @@ class ShellMibMutationService:
             )
         except BundleServiceError as exc:
             compile_error = str(exc)
+            self._rollback_uploaded_files(written_files)
             results = self.upload_result_rows(
                 batch=batch,
                 selected_targets=selected_targets,
@@ -597,6 +620,12 @@ class ShellMibMutationService:
             dep
             for dep in dict.fromkeys(str(dep).strip() for dep in dependencies if str(dep).strip())
         ]
+        for dep in requested:
+            if _VALID_MIB_NAME_RE.fullmatch(dep) is None:
+                raise self.error_cls(
+                    f"Invalid MIB dependency name '{dep}'. Names must match ^[A-Za-z0-9][A-Za-z0-9_-]{{0,127}}$."
+                )
+
         available = self.available_source_mib_names()
         cached = [dep for dep in requested if dep in available]
         missing = [dep for dep in requested if dep not in available]
