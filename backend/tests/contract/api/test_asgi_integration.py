@@ -1,0 +1,131 @@
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+from starlette.websockets import WebSocketDisconnect
+
+pytestmark = pytest.mark.contract
+
+
+def test_asgi_security_headers_sqlite_pragmas_and_indexes(isolated_db):
+    from app.main import create_app
+
+    engine = isolated_db["engine"]
+    with engine.connect() as conn:
+        journal_mode = str(conn.execute(text("PRAGMA journal_mode")).scalar_one()).lower()
+        foreign_keys = int(conn.execute(text("PRAGMA foreign_keys")).scalar_one())
+        indexes = {
+            row[0]
+            for row in conn.execute(
+                text("SELECT name FROM sqlite_master WHERE type = 'index'")
+            ).fetchall()
+        }
+
+    assert journal_mode == "wal"
+    assert foreign_keys == 1
+    assert {
+        "ix_notification_events_dir_recorded_id",
+        "ix_bundle_sets_is_active",
+        "ix_compile_runs_status_id",
+        "ix_auth_sessions_last_seen_at",
+    } <= indexes
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/api/healthz/ui")
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok"}
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["x-frame-options"] == "DENY"
+        assert response.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+
+
+def test_asgi_auth_websocket_lifecycle_and_origin_enforcement(isolated_db, monkeypatch):
+    from app.main import create_app
+
+    monkeypatch.setenv("TRISHUL_LOGIN_RATE_LIMIT_MAX_ATTEMPTS", "3")
+    app = create_app()
+
+    with TestClient(app) as client:
+        # Invalid WS token receives explicit 4001 close code (accept-before-close).
+        with client.websocket_connect("/api/ws?token=invalid-token") as ws:
+            with pytest.raises(WebSocketDisconnect) as excinfo:
+                ws.receive_text()
+            assert excinfo.value.code == 4001
+
+        # Disallowed Origin is rejected with 1008.
+        with pytest.raises(WebSocketDisconnect) as origin_exc:
+            with client.websocket_connect(
+                "/api/ws?token=invalid-token",
+                headers={"origin": "https://attacker.example"},
+            ):
+                pass
+        assert origin_exc.value.code == 1008
+
+        # Login via ASGI returns token.
+        login_resp = client.post(
+            "/api/settings/login",
+            json={"username": "admin", "password": "admin123"},
+        )
+        assert login_resp.status_code == 200
+        token = login_resp.json()["token"]
+        assert len(token) >= 40
+
+        # Valid WS connection receives initial full_state and answers ping with pong.
+        with client.websocket_connect(
+            f"/api/ws?token={token}",
+            headers={"origin": "http://localhost:8000"},
+        ) as ws:
+            initial = ws.receive_json()
+            assert initial["type"] == "full_state"
+            ws.send_text("ping")
+            assert ws.receive_text() == "pong"
+
+        # SSRF remote source is rejected with 400.
+        ssrf_resp = client.post(
+            "/api/settings/app",
+            headers={"X-Auth-Token": token},
+            json={
+                "auto_start_simulator": False,
+                "auto_start_trap_receiver": False,
+                "session_timeout": 3600,
+                "mib_auto_fetch": True,
+                "mib_remote_sources": ["http://169.254.169.254/latest/meta-data/@mib@"],
+            },
+        )
+        assert ssrf_resp.status_code == 400
+
+        # Invalid dependency name is rejected with 400.
+        dep_resp = client.post(
+            "/api/mibs/fetch-dependencies",
+            headers={"X-Auth-Token": token},
+            json={"dependencies": ["../etc/passwd"], "reload_after_fetch": False},
+        )
+        assert dep_resp.status_code == 400
+
+        # Batch upload exceeding 200 files returns 413.
+        too_many_files = [
+            ("files", (f"M{i}.mib", b"M DEFINITIONS ::= BEGIN END\n", "text/plain"))
+            for i in range(201)
+        ]
+        batch_resp = client.post(
+            "/api/mibs/validate-batch",
+            headers={"X-Auth-Token": token},
+            files=too_many_files,
+        )
+        assert batch_resp.status_code == 413
+
+        # Logout invalidates token.
+        logout_resp = client.post(
+            "/api/settings/logout",
+            headers={"X-Auth-Token": token},
+        )
+        assert logout_resp.status_code == 200
+        assert logout_resp.json() == {"status": "logged_out"}
+
+        check_resp = client.get(
+            "/api/settings/check",
+            headers={"X-Auth-Token": token},
+        )
+        assert check_resp.status_code == 401

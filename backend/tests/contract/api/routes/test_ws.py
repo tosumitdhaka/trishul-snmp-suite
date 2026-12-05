@@ -91,7 +91,11 @@ def test_websocket_endpoint_rejects_invalid_token(monkeypatch):
     class DummyWebSocket:
         def __init__(self) -> None:
             self.query_params = {"token": "invalid-token"}
+            self.accepted = False
             self.closed: list[tuple[int, str]] = []
+
+        async def accept(self) -> None:
+            self.accepted = True
 
         async def close(self, code: int, reason: str = "") -> None:
             self.closed.append((code, reason))
@@ -101,7 +105,26 @@ def test_websocket_endpoint_rejects_invalid_token(monkeypatch):
 
     asyncio.run(ws_module.websocket_endpoint(websocket))
 
+    assert websocket.accepted is True
     assert websocket.closed == [(4001, "Unauthorized")]
+
+
+def test_websocket_endpoint_rejects_disallowed_origin(monkeypatch):
+    from app.api.routes import ws as ws_module
+
+    class DummyWebSocket:
+        def __init__(self) -> None:
+            self.query_params = {"token": "demo-token"}
+            self.headers = {"origin": "https://evil.example", "host": "localhost:8000"}
+            self.closed: list[tuple[int, str]] = []
+
+        async def close(self, code: int, reason: str = "") -> None:
+            self.closed.append((code, reason))
+
+    websocket = DummyWebSocket()
+    asyncio.run(ws_module.websocket_endpoint(websocket))
+
+    assert websocket.closed == [(1008, "Origin not allowed")]
 
 
 def test_websocket_endpoint_disconnects_when_token_expires_after_connect(monkeypatch):
@@ -201,12 +224,15 @@ def test_websocket_endpoint_disconnects_cleanly_on_websocket_close(monkeypatch):
         async def receive_text(self) -> str:
             raise WebSocketDisconnect(code=1000)
 
+    async def fake_build_full_state():
+        return {"type": "full_state"}
+
     manager = StubManager()
     websocket = DummyWebSocket()
 
     monkeypatch.setattr(ws_module, "SessionService", StubSessionService)
     monkeypatch.setattr(ws_module, "ws_manager", manager)
-    monkeypatch.setattr(ws_module, "build_full_state", lambda: {"type": "full_state"})
+    monkeypatch.setattr(ws_module, "build_full_state", fake_build_full_state)
 
     asyncio.run(ws_module.websocket_endpoint(websocket))
 
@@ -244,13 +270,16 @@ def test_websocket_endpoint_logs_unexpected_errors_and_disconnects(monkeypatch):
         async def receive_text(self) -> str:
             raise RuntimeError("broken socket")
 
+    async def fake_build_full_state():
+        return {"type": "full_state"}
+
     messages: list[str] = []
     manager = StubManager()
     websocket = DummyWebSocket()
 
     monkeypatch.setattr(ws_module, "SessionService", StubSessionService)
     monkeypatch.setattr(ws_module, "ws_manager", manager)
-    monkeypatch.setattr(ws_module, "build_full_state", lambda: {"type": "full_state"})
+    monkeypatch.setattr(ws_module, "build_full_state", fake_build_full_state)
     monkeypatch.setattr(ws_module.logger, "exception", lambda message: messages.append(message))
 
     asyncio.run(ws_module.websocket_endpoint(websocket))
