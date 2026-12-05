@@ -6,13 +6,14 @@ import hashlib
 import json
 import logging
 import re
+import shutil
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from trishul_smi import CompilerConfig, FileReader, HttpReader, MibCompiler
+from trishul_smi import CompilerConfig, FileReader, MibCompiler
 from trishul_snmp import load_bundle as _load_tsnmp_bundle
 
 from sqlalchemy import func, select
@@ -50,6 +51,7 @@ PRODUCER_CAPABILITIES = {"enums": "0.5.2", "units": "0.5.2"}
 # two browser tabs) would corrupt each other's output, so all compiles are
 # serialized process-wide.
 _COMPILE_LOCK = threading.Lock()
+_ACTIVATE_LOCK = threading.Lock()
 
 
 def _producer_version_below(version: Any, floor: str) -> bool:
@@ -214,7 +216,12 @@ class BundleService:
     def compile_bundle(self, request: BundleCompileRequest) -> dict[str, Any]:
         mib_names = self._unique_mib_names(request.mib_names)
         source_dirs = self._resolve_source_dirs(request.mib_dirs)
-        selected_source_paths = self._selected_source_paths(mib_names, source_dirs)
+        source_index = self._build_source_index(source_dirs)
+        selected_source_paths = {
+            module_name: source_index.get(module_name)
+            for module_name in mib_names
+            if str(module_name or "").strip()
+        }
 
         # MGR-06: one compile at a time process-wide (see _COMPILE_LOCK). The
         # lock spans the DB writes too, so a fresh "running" run row is always
@@ -255,69 +262,66 @@ class BundleService:
             # run row is already committed above; the outcome is recorded below
             # in a fresh session. A slow compile therefore never pins a pooled
             # connection or an open transaction.
-            normalized_sources = [
-                str(s).strip() for s in (request.remote_sources or []) if str(s).strip()
-            ]
-            use_http = request.online or bool(normalized_sources)
-            logger.info(
-                "Starting bundle compile %s modules=%d source_dirs=%d remote_fetch=%s output_dir=%s",
-                bundle_key,
-                len(mib_names),
-                len(source_dirs),
-                use_http,
-                bundle_dir,
-            )
-            logger.debug(
-                "Bundle compile %s detail: modules=%s source_dirs=%s remote_sources=%s",
-                bundle_key,
-                mib_names,
-                [str(p) for p in source_dirs],
-                normalized_sources,
-            )
-            config = CompilerConfig(
-                output_dir=bundle_dir,
-                cache_dir=self.settings.tsmi_cache_dir,
-                emit_manifest=True,
-                emit_oid_index=True,
-                reproducible=True,
-                **({} if not normalized_sources else {"sources": normalized_sources}),
-            )
-            compiler = MibCompiler(config)
-            for source_dir in source_dirs:
-                compiler.add_reader(FileReader(source_dir))
-
-            async def _run_compile():
-                if use_http:
-                    async with HttpReader(*config.sources) as http:
-                        compiler.add_reader(http)
-                        return await compiler.compile(*mib_names)
-                return await compiler.compile(*mib_names)
-
-            # Run the async compiler synchronously — works whether or not an
-            # event loop is already running (lifespan context, tests, etc.).
             try:
-                running_loop = asyncio.get_running_loop()
-            except RuntimeError:
-                running_loop = None
+                normalized_sources = [
+                    str(s).strip() for s in (request.remote_sources or []) if str(s).strip()
+                ]
+                use_http = request.online or bool(normalized_sources)
+                logger.info(
+                    "Starting bundle compile %s modules=%d source_dirs=%d remote_fetch=%s output_dir=%s",
+                    bundle_key,
+                    len(mib_names),
+                    len(source_dirs),
+                    use_http,
+                    bundle_dir,
+                )
+                logger.debug(
+                    "Bundle compile %s detail: modules=%s source_dirs=%s remote_sources=%s",
+                    bundle_key,
+                    mib_names,
+                    [str(p) for p in source_dirs],
+                    normalized_sources,
+                )
+                config = CompilerConfig(
+                    output_dir=bundle_dir,
+                    cache_dir=self.settings.tsmi_cache_dir,
+                    emit_manifest=True,
+                    emit_oid_index=True,
+                    reproducible=True,
+                    **({} if not normalized_sources else {"sources": normalized_sources}),
+                )
+                compiler = MibCompiler(config)
+                for source_dir in source_dirs:
+                    compiler.add_reader(FileReader(source_dir))
 
-            if running_loop is not None:
-                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                    future = pool.submit(asyncio.run, _run_compile())
-                    results = future.result()
-            else:
-                results = asyncio.run(_run_compile())
+                async def _run_compile():
+                    if use_http:
+                        from trishul_smi import HttpReader
 
-            failed = [r for r in results if r.status == "failed"]
-            missing = [r for r in results if r.status == "missing"]
-            compile_meta["result_rows"] = self._compile_result_rows(results, source_dirs)
+                        async with HttpReader(*config.sources) as http:
+                            compiler.add_reader(http)
+                            return await compiler.compile(*mib_names)
+                    return await compiler.compile(*mib_names)
 
-            with self.session_factory() as session:
-                compile_run = session.get(CompileRun, compile_run_id)
-                if compile_run is None:
-                    raise BundleServiceError(
-                        f"Compile run {compile_run_id} disappeared mid-compile."
-                    )
-                compile_run.finished_at = datetime.now(timezone.utc)
+                # Run the async compiler synchronously — works whether or not an
+                # event loop is already running (lifespan context, tests, etc.).
+                try:
+                    running_loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    running_loop = None
+
+                if running_loop is not None:
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                        future = pool.submit(asyncio.run, _run_compile())
+                        results = future.result()
+                else:
+                    results = asyncio.run(_run_compile())
+
+                failed = [r for r in results if r.status == "failed"]
+                missing = [r for r in results if r.status == "missing"]
+                compile_meta["result_rows"] = self._compile_result_rows(
+                    results, source_dirs, source_index=source_index
+                )
 
                 if failed or missing:
                     missing_deps = sorted({
@@ -327,10 +331,6 @@ class BundleService:
                     })
                     error_parts = [r.error for r in (failed + missing) if r.error]
                     error_text = "; ".join(error_parts) or "tsmi compile failed"
-                    compile_run.status = "failed"
-                    compile_run.error_text = error_text
-                    compile_run.command_json = dict(compile_meta)
-                    session.commit()
                     logger.error(
                         "Bundle compile failed for %s failed=%d missing=%d error=%s",
                         bundle_key,
@@ -351,107 +351,145 @@ class BundleService:
                     )
                     raise BundleServiceError(error_text)
 
+                # Perform all disk reads, JSON parsing, and SHA-256 hashing
+                # OUTSIDE any SQLite write transaction.
                 manifest_path = bundle_dir / "manifest.json"
                 oid_index_path = bundle_dir / "oid_index.json"
                 manifest = json.loads(manifest_path.read_text())
 
-                bundle_set = BundleSet(
-                    bundle_key=bundle_key,
-                    label=request.label or self._default_label(mib_names, manifest),
-                    storage_path=str(bundle_dir),
-                    manifest_path=str(manifest_path),
-                    oid_index_path=str(oid_index_path),
-                    status="compiled",
-                    is_active=False,
-                )
-                session.add(bundle_set)
-                session.flush()
-
+                prepared_modules: list[dict[str, Any]] = []
                 for module in manifest.get("modules", []):
                     module_name = module["module"]
                     compiled_path = bundle_dir / module["file"]
                     compiled_data = json.loads(compiled_path.read_text())
-                    bundle_set.modules.append(
-                        BundleModule(
-                            module_name=module_name,
-                            source_path=self._find_source_path(module_name, source_dirs),
-                            compiled_path=str(compiled_path),
-                            module_identity_oid=self._extract_module_identity_oid(compiled_data),
-                            object_count=len(compiled_data.get("objects", {})),
-                            notification_count=len(compiled_data.get("notifications", {})),
-                        )
+                    prepared_modules.append(
+                        {
+                            "module_name": module_name,
+                            "source_path": source_index.get(module_name),
+                            "compiled_path": str(compiled_path),
+                            "module_identity_oid": self._extract_module_identity_oid(compiled_data),
+                            "object_count": len(compiled_data.get("objects", {})),
+                            "notification_count": len(compiled_data.get("notifications", {})),
+                        }
                     )
 
-                bundle_set.content_hash = self._compute_content_hash(bundle_dir, manifest)
-                compile_run.bundle_set_id = bundle_set.id
-                compile_run.manifest_path = str(manifest_path)
-                compile_run.oid_index_path = str(oid_index_path)
-                compile_run.status = "succeeded"
-                compile_run.command_json = dict(compile_meta)
-                session.commit()
-                session.refresh(bundle_set)
-                session.refresh(compile_run)
-                remote_modules = sorted(
-                    module.module_name
-                    for module in bundle_set.modules
-                    if not module.source_path
-                )
+                content_hash = self._compute_content_hash(bundle_dir, manifest)
+                bundle_label = request.label or self._default_label(mib_names, manifest)
 
-                logger.info(
-                    "Bundle compile succeeded for %s modules=%d remote_modules=%d",
-                    bundle_key,
-                    len(bundle_set.modules),
-                    len(remote_modules),
-                )
-                logger.debug(
-                    "Bundle compile %s detail: remote_modules=%s",
-                    bundle_key,
-                    remote_modules,
-                )
+                with self.session_factory() as session:
+                    compile_run = session.get(CompileRun, compile_run_id)
+                    if compile_run is None:
+                        raise BundleServiceError(
+                            f"Compile run {compile_run_id} disappeared mid-compile."
+                        )
+                    compile_run.finished_at = datetime.now(timezone.utc)
 
-                result = {
-                    "compile_run": self._compile_run_summary(compile_run),
-                    "bundle": self._bundle_summary(bundle_set),
-                    "remote_modules": remote_modules,
-                }
-                bundle_set_id = bundle_set.id
+                    bundle_set = BundleSet(
+                        bundle_key=bundle_key,
+                        label=bundle_label,
+                        storage_path=str(bundle_dir),
+                        manifest_path=str(manifest_path),
+                        oid_index_path=str(oid_index_path),
+                        status="compiled",
+                        is_active=False,
+                        content_hash=content_hash,
+                    )
+                    session.add(bundle_set)
+                    session.flush()
+
+                    for module_info in prepared_modules:
+                        bundle_set.modules.append(BundleModule(**module_info))
+
+                    compile_run.bundle_set_id = bundle_set.id
+                    compile_run.manifest_path = str(manifest_path)
+                    compile_run.oid_index_path = str(oid_index_path)
+                    compile_run.status = "succeeded"
+                    compile_run.command_json = dict(compile_meta)
+                    session.commit()
+                    session.refresh(bundle_set)
+                    session.refresh(compile_run)
+                    remote_modules = sorted(
+                        module.module_name
+                        for module in bundle_set.modules
+                        if not module.source_path
+                    )
+
+                    logger.info(
+                        "Bundle compile succeeded for %s modules=%d remote_modules=%d",
+                        bundle_key,
+                        len(bundle_set.modules),
+                        len(remote_modules),
+                    )
+                    logger.debug(
+                        "Bundle compile %s detail: remote_modules=%s",
+                        bundle_key,
+                        remote_modules,
+                    )
+
+                    result = {
+                        "compile_run": self._compile_run_summary(compile_run),
+                        "bundle": self._bundle_summary(bundle_set),
+                        "remote_modules": remote_modules,
+                    }
+                    bundle_set_id = bundle_set.id
+            except Exception as exc:
+                shutil.rmtree(bundle_dir, ignore_errors=True)
+                self._mark_compile_run_failed(
+                    compile_run_id=compile_run_id,
+                    error_text=str(exc) or "tsmi compile failed",
+                    compile_meta=compile_meta,
+                )
+                if isinstance(exc, BundleServiceError):
+                    raise
+                raise BundleServiceError(f"Bundle compile failed: {exc}") from exc
+
             if request.activate:
                 result["activation"] = self.activate_bundle(bundle_set_id)
             return result
 
-    def activate_bundle(self, bundle_set_id: int) -> dict[str, Any]:
-        with self.session_factory() as session:
-            target = session.get(BundleSet, bundle_set_id)
-            if target is None:
-                raise BundleServiceError(f"Bundle set {bundle_set_id} does not exist.")
+    def _mark_compile_run_failed(
+        self,
+        *,
+        compile_run_id: int,
+        error_text: str,
+        compile_meta: dict[str, Any],
+    ) -> None:
+        try:
+            with self.session_factory() as session:
+                compile_run = session.get(CompileRun, compile_run_id)
+                if compile_run is None:
+                    return
+                compile_run.status = "failed"
+                compile_run.error_text = error_text
+                compile_run.finished_at = datetime.now(timezone.utc)
+                compile_run.command_json = dict(compile_meta)
+                session.commit()
+        except Exception:
+            logger.exception("Failed to record failed status for compile run %s", compile_run_id)
 
-            if not Path(target.manifest_path or "").exists():
+    def activate_bundle(self, bundle_set_id: int) -> dict[str, Any]:
+        with _ACTIVATE_LOCK:
+            with self.session_factory() as session:
+                target = session.get(BundleSet, bundle_set_id)
+                if target is None:
+                    raise BundleServiceError(f"Bundle set {bundle_set_id} does not exist.")
+
+                manifest_path = target.manifest_path or ""
+                storage_path = target.storage_path
+
+            if not Path(manifest_path).exists():
                 raise BundleServiceError(f"Bundle set {bundle_set_id} is missing manifest.json.")
 
-            current_active_id = self._get_setting_value(session, "active_bundle_id")
-
-            for bundle in session.scalars(select(BundleSet)).all():
-                if bundle.id == bundle_set_id:
-                    bundle.is_active = True
-                    bundle.status = "active"
-                elif bundle.is_active:
-                    bundle.is_active = False
-                    bundle.status = "compiled"
-
-            self._set_setting_value(session, "previous_active_bundle_id", current_active_id)
-            self._set_setting_value(session, "active_bundle_id", bundle_set_id)
-
-            # Load the activated bundle into memory BEFORE committing the
-            # pointer swap. If the compiled data cannot be loaded, the DB
-            # transaction rolls back (the previous active bundle keeps
-            # serving) and the caller gets a real error instead of a
-            # pointer that claims an active bundle nothing can serve.
+            # Load the activated bundle into memory OUTSIDE any DB write lock
+            # BEFORE committing the pointer swap. If the compiled data cannot
+            # be loaded, the previous active bundle keeps serving and no DB
+            # write transaction was held during disk I/O.
             from app.services.bundle_state import set_bundle
             try:
-                loaded_bundle = _load_tsnmp_bundle(target.storage_path)
+                loaded_bundle = _load_tsnmp_bundle(storage_path)
             except Exception as exc:
                 logger.exception(
-                    "Failed to load activated bundle into memory: %s", target.storage_path
+                    "Failed to load activated bundle into memory: %s", storage_path
                 )
                 raise BundleServiceError(
                     f"Failed to activate bundle set {bundle_set_id}: "
@@ -459,16 +497,34 @@ class BundleService:
                     "active bundle remains in effect."
                 ) from exc
 
-            session.commit()
-            session.refresh(target)
-            set_bundle(loaded_bundle)
+            with self.session_factory() as session:
+                target = session.get(BundleSet, bundle_set_id)
+                if target is None:
+                    raise BundleServiceError(f"Bundle set {bundle_set_id} does not exist.")
 
-            return {
-                "active_bundle_id": bundle_set_id,
-                "previous_active_bundle_id": current_active_id,
-                "bundle": self._bundle_summary(target),
-                "active_pointer": self._active_pointer_payload(target, current_active_id),
-            }
+                current_active_id = self._get_setting_value(session, "active_bundle_id")
+
+                for bundle in session.scalars(select(BundleSet)).all():
+                    if bundle.id == bundle_set_id:
+                        bundle.is_active = True
+                        bundle.status = "active"
+                    elif bundle.is_active:
+                        bundle.is_active = False
+                        bundle.status = "compiled"
+
+                self._set_setting_value(session, "previous_active_bundle_id", current_active_id)
+                self._set_setting_value(session, "active_bundle_id", bundle_set_id)
+
+                session.commit()
+                session.refresh(target)
+                set_bundle(loaded_bundle)
+
+                return {
+                    "active_bundle_id": bundle_set_id,
+                    "previous_active_bundle_id": current_active_id,
+                    "bundle": self._bundle_summary(target),
+                    "active_pointer": self._active_pointer_payload(target, current_active_id),
+                }
 
     def get_bundle(self, bundle_set_id: int) -> dict[str, Any]:
         with self.session_factory() as session:
@@ -891,13 +947,51 @@ class BundleService:
         modules = [module["module"] for module in manifest.get("modules", [])]
         return ", ".join(modules[:3]) or "Compiled bundle"
 
+    def _build_source_index(self, source_dirs: list[Path]) -> dict[str, str]:
+        """Single-pass index mapping MIB module names to source file paths."""
+        stem_index: dict[str, str] = {}
+        declared_index: dict[str, str] = {}
+        suffix_order = {suffix: idx for idx, suffix in enumerate(SUPPORTED_MIB_SUFFIXES)}
+
+        for source_dir in source_dirs:
+            if not source_dir.exists():
+                continue
+            files = sorted(
+                (
+                    path
+                    for path in source_dir.iterdir()
+                    if path.is_file() and path.suffix.lower() in SUPPORTED_MIB_SUFFIXES
+                ),
+                key=lambda p: (suffix_order.get(p.suffix.lower(), 99), p.name),
+            )
+            for path in files:
+                path_str = str(path)
+                stem_index.setdefault(path.stem, path_str)
+                try:
+                    text = path.read_text(errors="ignore")
+                except OSError:
+                    continue
+                match = _MIB_DEFINITIONS_RE.search(text)
+                if match is not None:
+                    declared = match.group(1).strip()
+                    if declared:
+                        declared_index.setdefault(declared, path_str)
+
+        merged = dict(declared_index)
+        for name, path_str in stem_index.items():
+            merged.setdefault(name, path_str)
+        # Preserve stem precedence (exact filename match wins over content scan)
+        merged.update(stem_index)
+        return merged
+
     def _selected_source_paths(
         self,
         mib_names: list[str],
         source_dirs: list[Path],
     ) -> dict[str, str | None]:
+        source_index = self._build_source_index(source_dirs)
         return {
-            module_name: self._find_source_path(module_name, source_dirs)
+            module_name: source_index.get(module_name)
             for module_name in self._unique_mib_names(mib_names)
             if str(module_name or "").strip()
         }
@@ -916,14 +1010,12 @@ class BundleService:
         self,
         results: list[Any],
         source_dirs: list[Path],
+        *,
+        source_index: dict[str, str] | None = None,
     ) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
-        source_paths = self._selected_source_paths(
-            [
-                str(getattr(result, "name", "") or "").strip()
-                for result in results
-            ],
-            source_dirs,
+        resolved_index = (
+            source_index if source_index is not None else self._build_source_index(source_dirs)
         )
         for result in results:
             name = str(getattr(result, "name", "") or "").strip()
@@ -943,30 +1035,13 @@ class BundleService:
                     "error": str(getattr(result, "error", "") or "").strip() or None,
                     "missing_dependencies": missing_dependencies,
                     "is_dependency": bool(getattr(result, "is_dependency", False)),
-                    "source_path": source_paths.get(name),
+                    "source_path": resolved_index.get(name),
                 }
             )
         return rows
 
     def _find_source_path(self, module_name: str, source_dirs: list[Path]) -> str | None:
-        candidates = [f"{module_name}{suffix}" for suffix in SUPPORTED_MIB_SUFFIXES]
-        for source_dir in source_dirs:
-            for candidate in candidates:
-                path = source_dir / candidate
-                if path.exists():
-                    return str(path)
-        for source_dir in source_dirs:
-            for path in source_dir.iterdir():
-                if not path.is_file() or path.suffix.lower() not in SUPPORTED_MIB_SUFFIXES:
-                    continue
-                try:
-                    text = path.read_text(errors="ignore")
-                except OSError:
-                    continue
-                match = _MIB_DEFINITIONS_RE.search(text)
-                if match is not None and match.group(1).strip() == module_name:
-                    return str(path)
-        return None
+        return self._build_source_index(source_dirs).get(module_name)
 
     def _extract_module_identity_oid(self, compiled_data: dict[str, Any]) -> str | None:
         for object_data in compiled_data.get("objects", {}).values():
