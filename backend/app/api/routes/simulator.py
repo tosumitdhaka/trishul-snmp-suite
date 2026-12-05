@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Body, Header, HTTPException
+from fastapi import APIRouter, Body, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from app.services import simulator_service
@@ -59,7 +59,7 @@ async def save_simulator_data(
 
 @router.get("/simulator/logs")
 async def get_simulator_logs(
-    limit: int = 200,
+    limit: int = Query(200, ge=1, le=200),
     x_auth_token: str | None = Header(default=None),
 ) -> dict[str, Any]:
     _require_auth(x_auth_token)

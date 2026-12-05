@@ -1013,3 +1013,39 @@ def test_empty_hex_values_still_obey_minimum_size(isolated_db, zero_length_simul
               "value": {"type": "octet-string", "value": "", "encoding": "hex"}}],
             bundle=zero_length_simulator_bundle,
         )
+
+
+def test_simulator_start_redacts_community_string_in_logs(isolated_db, monkeypatch):
+    from app.services import simulator_service
+    from app.services.state_store import StateStore
+
+    settings = isolated_db["settings"]
+    state = StateStore(isolated_db["session_factory"])
+    logs: list[str] = []
+
+    monkeypatch.setattr(simulator_service, "_bundle_objects", lambda _settings: [])
+    monkeypatch.setattr(simulator_service, "load_custom_data", lambda _settings: ({}, None))
+    monkeypatch.setattr(simulator_service, "emit_backend_log", lambda msg, **kwargs: logs.append(msg))
+
+    async def no_broadcast(*, settings):
+        del settings
+
+    monkeypatch.setattr(simulator_service, "broadcast_status", no_broadcast)
+    monkeypatch.setattr(simulator_service, "broadcast_stats", no_broadcast)
+
+    class _SimRuntime:
+        async def start_responder(self, **kwargs):
+            del kwargs
+            return {}
+
+    asyncio.run(
+        simulator_service.start(
+            port=1161,
+            community="top-secret-sim-comm",
+            settings=settings,
+            state=state,
+            runtime_service=_SimRuntime(),
+        )
+    )
+    assert any("community=***" in line for line in logs)
+    assert all("top-secret-sim-comm" not in line for line in logs)

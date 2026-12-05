@@ -1,6 +1,7 @@
 """SNMP walk execution and result formatting service."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections import OrderedDict
@@ -22,6 +23,9 @@ class WalkerError(RuntimeError):
 
 
 logger = logging.getLogger(__name__)
+
+_MAX_CONCURRENT_WALKS = 8
+_WALK_SEMAPHORE = asyncio.Semaphore(_MAX_CONCURRENT_WALKS)
 
 _INTEGER_INDEX_SYNTAX_MARKERS = (
     "integer",
@@ -411,6 +415,8 @@ async def execute(
     json_format: str = "current",
     timeout_ms: int = 2000,
     retries: int = 1,
+    bulk: bool = True,
+    max_repetitions: int = 10,
     settings: Settings,
     state: StateStore,
     runtime_service,
@@ -425,16 +431,19 @@ async def execute(
     # into the supported window instead of reaching the SNMP engine unbounded.
     timeout_ms = max(500, min(10000, int(timeout_ms if timeout_ms is not None else 2000)))
     retries = max(0, min(5, int(retries if retries is not None else 1)))
+    max_repetitions = max(1, min(50, int(max_repetitions if max_repetitions is not None else 10)))
     try:
-        result = await runtime_service.manager_walk(
-            host=target,
-            port=port,
-            community=community,
-            root=oid,
-            bulk=True,
-            timeout=timeout_ms / 1000.0,
-            retries=retries,
-        )
+        async with _WALK_SEMAPHORE:
+            result = await runtime_service.manager_walk(
+                host=target,
+                port=port,
+                community=community,
+                root=oid,
+                bulk=bool(bulk),
+                max_repetitions=max_repetitions,
+                timeout=timeout_ms / 1000.0,
+                retries=retries,
+            )
     except RuntimeServiceError as exc:
         emit_backend_log(
             f"Walk failed for {target}:{port} root={oid}: {exc}",
@@ -443,13 +452,15 @@ async def execute(
         raise WalkerError(str(exc)) from exc
 
     varbinds = result.get("varbinds", [])
+    truncated = bool(result.get("truncated", False))
     state.increment_counter(_WALKS_EXECUTED_KEY, 1)
     state.increment_counter(_WALK_OIDS_RETURNED_KEY, len(varbinds))
     raw_lines = [_walk_line(e, use_mibs=use_mibs) for e in varbinds]
     emit_backend_log(
         f"Walk completed for {target}:{port} root={oid} count={len(varbinds)} "
         f"parse={bool(parse)} use_mibs={bool(use_mibs)} json_format={normalized_format} "
-        f"timeout_ms={timeout_ms} retries={retries}",
+        f"timeout_ms={timeout_ms} retries={retries} bulk={bool(bulk)} "
+        f"max_repetitions={max_repetitions} truncated={truncated}",
         logger_name="app.operations", settings=settings,
     )
     await broadcast_stats(settings=settings)
@@ -458,9 +469,9 @@ async def execute(
         if normalized_format == "grouped":
             items = _walk_compat_items(varbinds, target_host=target, root_oid=oid, use_mibs=use_mibs)
             if not items and raw_lines:
-                return {"mode": "label", "count": len(raw_lines), "data": raw_lines, "rawLines": raw_lines, "json_format": normalized_format}
+                return {"mode": "label", "count": len(raw_lines), "data": raw_lines, "rawLines": raw_lines, "json_format": normalized_format, "truncated": truncated}
         else:
             items = [_walk_item(e, use_mibs=use_mibs) for e in varbinds]
-        return {"mode": "parsed", "count": len(items), "data": items, "rawLines": raw_lines, "json_format": normalized_format}
+        return {"mode": "parsed", "count": len(items), "data": items, "rawLines": raw_lines, "json_format": normalized_format, "truncated": truncated}
 
-    return {"mode": "raw", "count": len(raw_lines), "data": raw_lines, "rawLines": raw_lines, "json_format": normalized_format}
+    return {"mode": "raw", "count": len(raw_lines), "data": raw_lines, "rawLines": raw_lines, "json_format": normalized_format, "truncated": truncated}

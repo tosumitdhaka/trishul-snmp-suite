@@ -43,8 +43,8 @@ class TrapReplayBody(BaseModel):
     host: str | None = Field(None, min_length=1)
     port: int | None = Field(None, ge=1, le=65535)
     community: str | None = Field(None, min_length=1)
-    timeout: float | None = Field(None, gt=0)
-    retries: int | None = Field(None, ge=0)
+    timeout: float | None = Field(None, gt=0, le=30)
+    retries: int | None = Field(None, ge=0, le=5)
 
 
 class TrapDecodeBody(BaseModel):
@@ -233,9 +233,12 @@ async def clear_traps(
     x_auth_token: str | None = Header(default=None),
 ) -> dict[str, str]:
     _require_auth(x_auth_token)
-    from app.core.config import get_settings
-    result = traps_service.clear_events(history_service=EventHistoryService(get_settings()))
-    await broadcast_stats(settings=get_settings())
+    settings, _state, rt = _ctx()
+    result = traps_service.clear_events(
+        history_service=EventHistoryService(settings),
+        runtime_service=rt,
+    )
+    await broadcast_stats(settings=settings)
     return result
 
 
@@ -246,13 +249,14 @@ async def delete_trap_event(
 ) -> dict[str, Any]:
     """Delete a single received trap (RCV-12)."""
     _require_auth(x_auth_token)
-    from app.core.config import get_settings
+    settings, _state, rt = _ctx()
     try:
         result = traps_service.delete_event(
-            history_service=EventHistoryService(get_settings()),
+            history_service=EventHistoryService(settings),
             event_id=event_id,
+            runtime_service=rt,
         )
     except TrapsError as exc:
         _traps_http(exc)
-    await broadcast_stats(settings=get_settings())
+    await broadcast_stats(settings=settings)
     return result

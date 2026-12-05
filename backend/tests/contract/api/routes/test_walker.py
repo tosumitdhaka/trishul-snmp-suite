@@ -41,14 +41,6 @@ def test_walk_route_delegates_request_flags_and_returns_service_payload(isolated
     monkeypatch.setattr(runtime_module, "get_runtime_service", lambda: runtime)
     monkeypatch.setattr(walker_module.walker_service, "execute", fake_execute)
 
-    async def fake_broadcast_stats(*, settings):
-        del settings
-        return None
-
-    # R-2: the route broadcasts stats after a successful walk; stub it so the
-    # raw runtime double is not queried for stats.
-    monkeypatch.setattr(walker_module, "broadcast_stats", fake_broadcast_stats)
-
     parsed = asyncio.run(
         walker_module.execute_walk(
             walker_module.WalkBody(
@@ -76,6 +68,8 @@ def test_walk_route_delegates_request_flags_and_returns_service_payload(isolated
                 parse=False,
                 use_mibs=False,
                 json_format="grouped",
+                bulk=False,
+                max_repetitions=25,
             ),
             x_auth_token=token,
         )
@@ -90,11 +84,15 @@ def test_walk_route_delegates_request_flags_and_returns_service_payload(isolated
     assert calls[0]["parse"] is True
     assert calls[0]["use_mibs"] is True
     assert calls[0]["json_format"] == "flat"
+    assert calls[0]["bulk"] is True
+    assert calls[0]["max_repetitions"] == 10
     assert calls[0]["runtime_service"] is runtime
     assert calls[1]["oid"] == "SNMPv2-MIB::sysName"
     assert calls[1]["parse"] is False
     assert calls[1]["use_mibs"] is False
     assert calls[1]["json_format"] == "grouped"
+    assert calls[1]["bulk"] is False
+    assert calls[1]["max_repetitions"] == 25
     assert calls[1]["settings"] == isolated_db["settings"]
 
 
@@ -142,10 +140,9 @@ def test_walk_route_requires_auth_and_translates_service_errors(isolated_db, mon
     assert excinfo.value.detail == "walk failed"
 
 
-def test_walk_route_validates_and_passes_timeout_and_retries(isolated_db, monkeypatch):
-    # WLK-10: WalkBody carries timeout_ms (500-10000, default 2000) and
-    # retries (0-5, default 1); valid values pass through to the service,
-    # out-of-bounds values are rejected at the request model.
+def test_walk_route_validates_and_passes_timeout_retries_bulk_and_max_repetitions(
+    isolated_db, monkeypatch
+):
     import asyncio as _asyncio
 
     import app.services.runtime as runtime_module
@@ -163,12 +160,6 @@ def test_walk_route_validates_and_passes_timeout_and_retries(isolated_db, monkey
     monkeypatch.setattr(runtime_module, "get_runtime_service", lambda: object())
     monkeypatch.setattr(walker_module.walker_service, "execute", fake_execute)
 
-    async def fake_broadcast_stats(*, settings):
-        del settings
-        return None
-
-    monkeypatch.setattr(walker_module, "broadcast_stats", fake_broadcast_stats)
-
     _asyncio.run(
         walker_module.execute_walk(
             walker_module.WalkBody(
@@ -182,6 +173,8 @@ def test_walk_route_validates_and_passes_timeout_and_retries(isolated_db, monkey
     )
     assert calls[0]["timeout_ms"] == 2000
     assert calls[0]["retries"] == 1
+    assert calls[0]["bulk"] is True
+    assert calls[0]["max_repetitions"] == 10
 
     _asyncio.run(
         walker_module.execute_walk(
@@ -192,12 +185,16 @@ def test_walk_route_validates_and_passes_timeout_and_retries(isolated_db, monkey
                 oid="1.3.6.1.2.1.1",
                 timeout_ms=5000,
                 retries=4,
+                bulk=False,
+                max_repetitions=50,
             ),
             x_auth_token=token,
         )
     )
     assert calls[1]["timeout_ms"] == 5000
     assert calls[1]["retries"] == 4
+    assert calls[1]["bulk"] is False
+    assert calls[1]["max_repetitions"] == 50
 
     base = {
         "target": "127.0.0.1",
@@ -210,33 +207,30 @@ def test_walk_route_validates_and_passes_timeout_and_retries(isolated_db, monkey
         {"timeout_ms": 10001},
         {"retries": -1},
         {"retries": 6},
+        {"max_repetitions": 0},
+        {"max_repetitions": 51},
     ):
         with pytest.raises(pydantic.ValidationError):
             walker_module.WalkBody(**{**base, **overrides})
 
 
-def test_walk_route_broadcasts_stats_after_successful_execute(isolated_db, monkeypatch):
-    # R-2: successful walk executions must push fresh stats over WS so the
-    # dashboard walk cards update without a page re-entry.
+def test_walk_route_does_not_duplicate_stats_broadcast(isolated_db, monkeypatch):
+    # walker_service.execute already broadcasts stats once; the route must not
+    # emit a duplicate broadcast_stats call.
     import app.services.runtime as runtime_module
     from app.api.routes import walker as walker_module
-    from app.services.walker_service import WalkerError
 
     del isolated_db
+    assert not hasattr(walker_module, "broadcast_stats")
+
     token = _login_token()
-    broadcasts: list[object] = []
 
     async def fake_execute(**kwargs):
         del kwargs
         return {"mode": "raw", "count": 0, "data": []}
 
-    async def fake_broadcast_stats(*, settings):
-        broadcasts.append(settings)
-        return None
-
     monkeypatch.setattr(runtime_module, "get_runtime_service", lambda: object())
     monkeypatch.setattr(walker_module.walker_service, "execute", fake_execute)
-    monkeypatch.setattr(walker_module, "broadcast_stats", fake_broadcast_stats)
 
     result = asyncio.run(
         walker_module.execute_walk(
@@ -250,25 +244,3 @@ def test_walk_route_broadcasts_stats_after_successful_execute(isolated_db, monke
         )
     )
     assert result == {"mode": "raw", "count": 0, "data": []}
-    assert len(broadcasts) == 1
-
-    # A failed walk must not broadcast (nothing to refresh).
-    async def fail_execute(**kwargs):
-        del kwargs
-        raise WalkerError("walk failed")
-
-    monkeypatch.setattr(walker_module.walker_service, "execute", fail_execute)
-    with pytest.raises(HTTPException) as excinfo:
-        asyncio.run(
-            walker_module.execute_walk(
-                walker_module.WalkBody(
-                    target="127.0.0.1",
-                    port=1161,
-                    community="public",
-                    oid="1.3.6.1.2.1.1",
-                ),
-                x_auth_token=token,
-            )
-        )
-    assert excinfo.value.status_code == 400
-    assert len(broadcasts) == 1

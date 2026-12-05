@@ -513,6 +513,7 @@ def test_listener_status_start_stop_and_send_trap_cover_service_flow(isolated_db
         "community": "private",
         "resolve_mibs": False,
         "uptime_seconds": None,
+        "stale_bundle": False,
     }
 
     async def fake_broadcast_status(*, settings):
@@ -1003,3 +1004,82 @@ def test_decode_payload_translates_runtime_errors(isolated_db):
                 runtime_service=_BadDecodeRuntime(),
             )
         )
+
+
+def test_traps_service_uses_lightweight_listener_status_and_redacts_community(
+    isolated_db, monkeypatch
+):
+    from app.services import traps_service
+    from app.services.state_store import StateStore
+
+    settings = isolated_db["settings"]
+    state = StateStore(isolated_db["session_factory"])
+    logs: list[str] = []
+
+    monkeypatch.setattr(
+        traps_service,
+        "emit_backend_log",
+        lambda msg, **kwargs: logs.append(msg),
+    )
+
+    async def no_broadcast(*, settings):
+        del settings
+
+    monkeypatch.setattr(traps_service, "broadcast_status", no_broadcast)
+
+    class _ListenerRuntime:
+        async def get_listener_status(self):
+            return {
+                "running": True,
+                "port": 2162,
+                "communities": ["secret-trap-comm"],
+                "stale_bundle": True,
+            }
+
+        async def get_state(self):
+            raise AssertionError("get_state must not be called when get_listener_status exists")
+
+        async def start_listener(self, **kwargs):
+            del kwargs
+            return {}
+
+    status = asyncio.run(traps_service.get_status(state=state, runtime_service=_ListenerRuntime()))
+    assert status["running"] is True
+    assert status["stale_bundle"] is True
+
+    asyncio.run(
+        traps_service.start_listener(
+            port=2162,
+            community="super-secret-comm",
+            resolve_mibs=True,
+            settings=settings,
+            state=state,
+            runtime_service=_ListenerRuntime(),
+        )
+    )
+    assert any("community=***" in line for line in logs)
+    assert all("super-secret-comm" not in line for line in logs)
+
+
+def test_traps_service_clear_and_delete_sync_runtime_recent_events(isolated_db):
+    from app.services import traps_service
+    from app.services.history import EventHistoryService
+
+    history = EventHistoryService(isolated_db["settings"])
+    ev1 = history.record_event(direction="received", pdu_type="snmpv2-trap", event={"direction": "received"})
+    ev2 = history.record_event(direction="received", pdu_type="snmpv2-trap", event={"direction": "received"})
+
+    calls: list[tuple[str, object]] = []
+
+    class _RecentRuntime:
+        def remove_recent_event(self, event_id: int) -> None:
+            calls.append(("remove", event_id))
+
+        def clear_recent_events(self, *, direction: str | None = None) -> None:
+            calls.append(("clear", direction))
+
+    rt = _RecentRuntime()
+    traps_service.delete_event(history_service=history, event_id=ev1["event_id"], runtime_service=rt)
+    traps_service.clear_events(history_service=history, runtime_service=rt)
+    assert calls == [("remove", ev1["event_id"]), ("clear", "received")]
+    assert ev2["event_id"] != ev1["event_id"]

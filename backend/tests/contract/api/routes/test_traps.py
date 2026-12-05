@@ -68,12 +68,14 @@ def test_trap_routes_delegate_to_service_layer_and_manage_history(isolated_db, m
         captured["list"] = (state, history_service, limit, offset)
         return {"data": [], "count": 0, "total": 0, "limit": limit, "offset": offset}
 
-    def fake_clear_events(*, history_service):
+    def fake_clear_events(*, history_service, runtime_service=None):
         captured["clear"] = history_service
+        captured["clear_runtime"] = runtime_service
         return {"status": "cleared"}
 
-    def fake_delete_event(*, history_service, event_id):
+    def fake_delete_event(*, history_service, event_id, runtime_service=None):
         captured["delete"] = (history_service, event_id)
+        captured["delete_runtime"] = runtime_service
         return {"status": "deleted", "id": event_id}
 
     async def fake_broadcast_stats(*, settings):
@@ -391,3 +393,16 @@ def test_list_traps_declares_bounded_pagination_contract(isolated_db, monkeypatc
     assert any(isinstance(m, Le) and m.le == 200 for m in limit.metadata)
     assert offset.default == 0
     assert any(isinstance(m, Ge) and m.ge == 0 for m in offset.metadata)
+
+
+def test_trap_replay_body_enforces_timeout_and_retries_upper_bounds():
+    import pydantic
+    from app.api.routes import traps as traps_module
+
+    valid = traps_module.TrapReplayBody(timeout=30.0, retries=5)
+    assert valid.timeout == 30.0
+    assert valid.retries == 5
+
+    for invalid_kwargs in ({"timeout": 0}, {"timeout": 30.1}, {"retries": -1}, {"retries": 6}):
+        with pytest.raises(pydantic.ValidationError):
+            traps_module.TrapReplayBody(**invalid_kwargs)

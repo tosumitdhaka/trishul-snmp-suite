@@ -414,7 +414,8 @@ def test_status_surfaces_active_bundle_producer_capabilities(isolated_db):
         state=state,
         bundle_service=bundle_service,
     )
-    assert status["producer_version"] == "0.5.3"
+    import trishul_smi
+    assert status["producer_version"] == trishul_smi.__version__
     assert status["recompile_recommended"] is False
     assert status["missing_capabilities"] == []
     assert status["active_bundle_id"] is not None
