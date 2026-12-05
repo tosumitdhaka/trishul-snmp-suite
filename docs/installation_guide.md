@@ -143,6 +143,61 @@ In that mode:
 - `APP_PORT` acts as the main app URL
 - `BACKEND_PORT` exposes the same merged app on a second host port
 
+## Production Security & TLS Reverse Proxy
+
+The container serves plain HTTP (`8000/tcp` inside the container, `8980/tcp` on
+the host by default). Before exposing Trishul SNMP Suite beyond localhost:
+
+- **Rotate default credentials (`ADMIN_PASS`) immediately:** Never leave the
+  built-in `admin` / `admin123` credentials active on a shared network. Set a
+  strong `ADMIN_PASS` before first boot (for initial bootstrap) and/or rotate
+  credentials in `Settings` immediately after first login. Rotating credentials
+  invalidates all active sessions and disconnects existing WebSocket clients.
+- **Terminate TLS (HTTPS & WSS) at a reverse proxy:** Place Nginx, Caddy, or
+  Traefik in front of the container, bind the container's HTTP port to
+  `127.0.0.1` (`127.0.0.1:8980:8000`), and proxy both standard HTTP routes and
+  WebSocket upgrades on `/api/ws` over `https://` and `wss://`.
+- **Forward `X-Forwarded-*` headers:** Configure your reverse proxy to set
+  `X-Forwarded-For`, `X-Forwarded-Proto`, and `X-Forwarded-Host` (plus
+  `Upgrade` / `Connection: upgrade` for `/api/ws`), and set `ALLOWED_ORIGINS`
+  to your public HTTPS origin (for example, `https://snmp.example.internal`).
+- **Container least privilege (non-root):** Avoid granting unnecessary Linux
+  capabilities and prefer running the container as a non-root user with write
+  access scoped to `/app/backend/data` (and high unprivileged UDP ports such as
+  `1061/udp` and `1162/udp`, which do not require `root`).
+
+Minimal Nginx reverse-proxy snippet:
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name snmp.example.internal;
+
+    ssl_certificate     /etc/ssl/certs/snmp.crt;
+    ssl_certificate_key /etc/ssl/private/snmp.key;
+
+    location /api/ws {
+        proxy_pass http://127.0.0.1:8980;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_read_timeout 3600s;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:8980;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+    }
+}
+```
+
 ## Legacy `1.4.1` Runtime
 
 If you need the pinned merged runtime from the `1.4.1` line, use the legacy
@@ -190,7 +245,7 @@ After installation:
 2. log in as `admin` / `admin123`
 3. go to `Settings`
 4. rotate the operator credentials
-5. go to `Dashboard`, `Simulator`, or `MIB Manager` to begin validation
+5. go to `Overview`, `Simulator`, or `MIB Manager` to begin validation
 
 ## Data Layout
 
@@ -225,11 +280,20 @@ Restore stops the running container first.
 
 ## Upgrade From 1.x
 
-If you are coming from the old split or early merged runtime, read
-[Migration Guide](migration_to_trishul_snmp_suite.md)
-before relying on old state.
+If you are upgrading from an older `1.x` split or early merged runtime:
+
+1. Take a full backup of your existing Docker volume (`trishul-snmp-data`) before
+   starting `2.3.0`.
+2. Keep the legacy container and volume intact if you need side-by-side rollback
+   via `./install-trishul-snmp-suite-v1.4.1.sh up-cached`.
+3. Install and start `2.3.0` with `./install-trishul-snmp-suite.sh up`, which
+   uses the dedicated `trishul-snmp-suite-data` volume.
+4. Re-upload any custom vendor MIB files through `MIB Manager` so they are
+   compiled into versioned `trishul-smi` bundles and recorded in SQLite, and
+   re-apply any custom simulator OID overrides in `Simulator`.
 
 The installer can preserve or copy old Docker volumes forward, but the `2.3.0`
 runtime keeps the SQLite-plus-bundles model introduced in `2.0.0` and does not
 automatically convert every old file-based workflow into current SQLite state
-and compiled bundle artifacts.
+and compiled bundle artifacts. See [Changelog](changelog.md) for version-by-version
+release history.
