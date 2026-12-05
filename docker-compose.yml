@@ -1,9 +1,14 @@
 services:
   app:
-    image: ghcr.io/tosumitdhaka/trishul-snmp-suite:latest
+    image: ${TRISHUL_IMAGE:-ghcr.io/tosumitdhaka/trishul-snmp-suite:${APP_VERSION:-2.3.0}}
     container_name: trishul-snmp-suite
     env_file:
-      - .env
+      - path: .env
+        required: false
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
     ports:
       - "${APP_PORT:-8980}:8000"
       - "${SNMP_PORT:-1061}:${SNMP_PORT:-1061}/udp"
@@ -24,7 +29,7 @@ services:
       # CORS
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-http://localhost:8980,http://localhost:8000,http://localhost:5173}
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"]
       interval: 30s
       timeout: 5s
       retries: 5
@@ -34,7 +39,7 @@ services:
       options:
         max-size: "${DOCKER_LOG_MAX_SIZE:-10m}"
         max-file: "${DOCKER_LOG_MAX_FILE:-5}"
-    restart: always
+    restart: unless-stopped
 
 volumes:
   trishul-snmp-suite-data:
