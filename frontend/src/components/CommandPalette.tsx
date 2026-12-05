@@ -1,10 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   Activity,
   Bell,
   Database,
-  ExternalLink,
   FolderTree,
   Moon,
   Play,
@@ -18,12 +17,14 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import {
+  DEFAULT_SIMULATOR_PORT,
   filterPaletteItems,
   isNumericOid,
   stripLeadingOidDot,
   type PaletteItem,
 } from '../lib/workbench';
 import { useWorkbench } from '../context/WorkbenchContext';
+import { useTelemetrySelector } from '../context/telemetryStore';
 import type { MibNodeRecord, WorkspaceId } from '../types/api';
 
 interface CommandAction extends PaletteItem {
@@ -31,15 +32,12 @@ interface CommandAction extends PaletteItem {
   run: () => void;
 }
 
-export const CommandPalette: React.FC = () => {
+const CommandPaletteDialogContent: React.FC = () => {
   const {
-    paletteOpen,
     setPaletteOpen,
     navigate,
     theme,
     toggleTheme,
-    simulatorStatus,
-    trapStatus,
     toggleSimulator,
     toggleTrapReceiver,
     notify,
@@ -47,42 +45,46 @@ export const CommandPalette: React.FC = () => {
     refreshLiveState,
   } = useWorkbench();
 
+  const simRunning = useTelemetrySelector((s) => Boolean(s.simulatorStatus?.running));
+  const simPort = useTelemetrySelector((s) => s.simulatorStatus?.port ?? DEFAULT_SIMULATOR_PORT);
+  const trapRunning = useTelemetrySelector((s) => Boolean(s.trapStatus?.running));
+  const trapPort = useTelemetrySelector((s) => s.trapStatus?.port ?? 1162);
+
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [mibResults, setMibResults] = useState<MibNodeRecord[]>([]);
   const [searchingMibs, setSearchingMibs] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const optionRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
+  const listboxId = useId();
+  const baseId = useId();
 
   useEffect(() => {
-    if (paletteOpen) {
-      setQuery('');
-      setSelectedIndex(0);
-      setMibResults([]);
-      window.setTimeout(() => inputRef.current?.focus(), 20);
-    }
-  }, [paletteOpen]);
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 20);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   // Debounced live MIB search when query >= 2 chars (supports numeric OIDs and symbols)
   useEffect(() => {
-    if (!paletteOpen) return;
     const trimmed = query.trim();
     if (trimmed.length < 2) {
       setMibResults([]);
       setSearchingMibs(false);
       return;
     }
+    const controller = new AbortController();
     let cancelled = false;
     setSearchingMibs(true);
     const timer = window.setTimeout(async () => {
       try {
         if (isNumericOid(trimmed)) {
           const cleanOid = stripLeadingOidDot(trimmed);
-          const nodeRes = await api.getBrowseNode(cleanOid).catch(() => null);
+          const nodeRes = await api.getBrowseNode(cleanOid, undefined, controller.signal).catch(() => null);
           if (!cancelled) {
             setMibResults(nodeRes?.node ? [nodeRes.node] : []);
           }
         } else {
-          const res = await api.searchBrowse(trimmed, undefined, undefined, 8);
+          const res = await api.searchBrowse(trimmed, undefined, undefined, 8, controller.signal);
           if (!cancelled) setMibResults(res.results || []);
         }
       } catch {
@@ -94,9 +96,10 @@ export const CommandPalette: React.FC = () => {
 
     return () => {
       cancelled = true;
+      controller.abort();
       window.clearTimeout(timer);
     };
-  }, [paletteOpen, query]);
+  }, [query]);
 
   const baseActions = useMemo<CommandAction[]>(() => {
     const go = (ws: WorkspaceId) => () => {
@@ -170,11 +173,11 @@ export const CommandPalette: React.FC = () => {
       },
       {
         id: 'act-sim-toggle',
-        label: simulatorStatus?.running ? 'Stop SNMP Simulator' : 'Start SNMP Simulator',
-        hint: `UDP ${simulatorStatus?.port || 1161}`,
+        label: simRunning ? 'Stop SNMP Simulator' : 'Start SNMP Simulator',
+        hint: `UDP ${simPort}`,
         group: 'Quick Actions',
         keywords: ['simulator', 'start', 'stop', 'responder'],
-        icon: simulatorStatus?.running ? (
+        icon: simRunning ? (
           <Square className="w-4 h-4 text-[var(--tui-danger)]" />
         ) : (
           <Play className="w-4 h-4 text-[var(--tui-success)]" />
@@ -190,11 +193,11 @@ export const CommandPalette: React.FC = () => {
       },
       {
         id: 'act-trap-toggle',
-        label: trapStatus?.running ? 'Stop Trap Receiver' : 'Start Trap Receiver',
-        hint: `UDP ${trapStatus?.port || 1162}`,
+        label: trapRunning ? 'Stop Trap Receiver' : 'Start Trap Receiver',
+        hint: `UDP ${trapPort}`,
         group: 'Quick Actions',
         keywords: ['trap', 'receiver', 'listener', 'start', 'stop'],
-        icon: trapStatus?.running ? (
+        icon: trapRunning ? (
           <Square className="w-4 h-4 text-[var(--tui-danger)]" />
         ) : (
           <Play className="w-4 h-4 text-[var(--tui-success)]" />
@@ -211,7 +214,7 @@ export const CommandPalette: React.FC = () => {
       {
         id: 'act-theme',
         label: theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode',
-        hint: 'Synced with Classic UI',
+        hint: 'Toggle light or dark appearance',
         group: 'Quick Actions',
         keywords: ['theme', 'dark', 'light', 'appearance'],
         icon: theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />,
@@ -244,24 +247,15 @@ export const CommandPalette: React.FC = () => {
           }
         },
       },
-      {
-        id: 'act-classic',
-        label: 'Switch to Classic UI',
-        hint: 'Open legacy interface at /',
-        group: 'Quick Actions',
-        keywords: ['legacy', 'classic', 'old'],
-        icon: <ExternalLink className="w-4 h-4" />,
-        run: () => {
-          window.location.href = '/';
-        },
-      },
     ];
     return actions;
   }, [
     navigate,
     setPaletteOpen,
-    simulatorStatus,
-    trapStatus,
+    simRunning,
+    simPort,
+    trapRunning,
+    trapPort,
     theme,
     toggleTheme,
     toggleSimulator,
@@ -300,6 +294,11 @@ export const CommandPalette: React.FC = () => {
     setSelectedIndex(0);
   }, [query, mibResults.length]);
 
+  useEffect(() => {
+    const el = optionRefs.current.get(selectedIndex);
+    el?.scrollIntoView?.({ block: 'nearest' });
+  }, [selectedIndex, combinedItems.length]);
+
   const handleSearchKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -326,84 +325,119 @@ export const CommandPalette: React.FC = () => {
     g.items.push({ action, globalIndex: idx });
   });
 
+  const activeOptionId =
+    combinedItems[selectedIndex] != null ? `${baseId}-opt-${selectedIndex}` : undefined;
+
+  return (
+    <Dialog.Content
+      onKeyDown={handleSearchKeyDown}
+      className="fixed left-1/2 top-[12vh] -translate-x-1/2 z-[65] w-[calc(100%-2rem)] max-w-xl rounded-xl bg-[var(--tui-bg-surface)] border border-[var(--tui-border-default)] shadow-2xl overflow-hidden"
+    >
+      <Dialog.Title className="sr-only">Command Palette</Dialog.Title>
+      <Dialog.Description className="sr-only">
+        Jump to workspaces, execute quick actions, or search MIB OIDs and notifications.
+      </Dialog.Description>
+
+      <div className="flex items-center gap-3 px-4 py-3 border-b border-[var(--tui-border-default)]">
+        <Search className="w-4 h-4 text-[var(--tui-ink-muted)] shrink-0" />
+        <input
+          ref={inputRef}
+          type="text"
+          role="combobox"
+          aria-expanded={true}
+          aria-autocomplete="list"
+          aria-controls={listboxId}
+          aria-activedescendant={activeOptionId}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Jump to workspace, run an action, or search MIB OIDs (e.g. sysDescr, 1.3.6.1)..."
+          aria-label="Command palette search"
+          className="flex-1 bg-transparent px-1 py-0.5 rounded text-sm text-[var(--tui-ink-primary)] placeholder:text-[var(--tui-ink-soft)]"
+        />
+        <kbd className="px-1.5 py-0.5 text-[10px] font-mono rounded border border-[var(--tui-border-default)] text-[var(--tui-ink-muted)]">
+          ESC
+        </kbd>
+      </div>
+
+      <div
+        id={listboxId}
+        role="listbox"
+        aria-label="Command palette results"
+        className="max-h-[380px] overflow-y-auto py-2"
+      >
+        {groups.length === 0 ? (
+          <div className="py-10 text-center text-xs text-[var(--tui-ink-muted)]">
+            {searchingMibs ? 'Searching MIB catalog...' : 'No matching commands or OIDs.'}
+          </div>
+        ) : (
+          groups.map((group, groupIdx) => {
+            const groupLabelId = `${baseId}-grp-${groupIdx}`;
+            return (
+              <div key={group.name} role="group" aria-labelledby={groupLabelId} className="mb-2 last:mb-0">
+                <div
+                  id={groupLabelId}
+                  className="px-4 py-1 text-[11px] font-semibold text-[var(--tui-ink-muted)]"
+                >
+                  {group.name}
+                </div>
+                {group.items.map(({ action, globalIndex }) => {
+                  const active = globalIndex === selectedIndex;
+                  const optionId = `${baseId}-opt-${globalIndex}`;
+                  return (
+                    <button
+                      key={action.id}
+                      id={optionId}
+                      ref={(node) => {
+                        if (node) optionRefs.current.set(globalIndex, node);
+                        else optionRefs.current.delete(globalIndex);
+                      }}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      onMouseEnter={() => setSelectedIndex(globalIndex)}
+                      onClick={action.run}
+                      className={`w-full flex items-center justify-between gap-3 px-4 py-2 text-left text-xs transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[var(--tui-brand-soft)] text-[var(--tui-ink-primary)]'
+                          : 'text-[var(--tui-ink-secondary)] hover:bg-[var(--tui-bg-hover)]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <span className="text-[var(--tui-ink-muted)] shrink-0">{action.icon}</span>
+                        <span className="font-medium text-[var(--tui-ink-primary)] truncate">
+                          {action.label}
+                        </span>
+                      </span>
+                      {action.hint && (
+                        <span className="font-mono text-[11px] text-[var(--tui-ink-muted)] truncate max-w-[230px]">
+                          {action.hint}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      <div className="px-4 py-2 border-t border-[var(--tui-border-default)] bg-[var(--tui-bg-subtle)] flex items-center justify-between text-[11px] text-[var(--tui-ink-muted)]">
+        <span>OIDs open in Walker · Notifications open in Traps</span>
+        <span className="font-mono">↑↓ Navigate · ↵ Select</span>
+      </div>
+    </Dialog.Content>
+  );
+};
+
+export const CommandPalette: React.FC = () => {
+  const { paletteOpen, setPaletteOpen } = useWorkbench();
+
   return (
     <Dialog.Root open={paletteOpen} onOpenChange={setPaletteOpen}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-[65] bg-[var(--tui-backdrop)] backdrop-blur-[2px]" />
-        <Dialog.Content
-          onKeyDown={handleSearchKeyDown}
-          className="fixed left-1/2 top-[12vh] -translate-x-1/2 z-[65] w-[calc(100%-2rem)] max-w-xl rounded-xl bg-[var(--tui-bg-surface)] border border-[var(--tui-border-default)] shadow-2xl overflow-hidden"
-        >
-          <Dialog.Title className="sr-only">Command Palette</Dialog.Title>
-          <Dialog.Description className="sr-only">
-            Jump to workspaces, execute quick actions, or search MIB OIDs and notifications.
-          </Dialog.Description>
-
-          <div className="flex items-center gap-3 px-4 py-3 border-b border-[var(--tui-border-default)]">
-            <Search className="w-4 h-4 text-[var(--tui-ink-muted)] shrink-0" />
-            <input
-              ref={inputRef}
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Jump to workspace, run an action, or search MIB OIDs (e.g. sysDescr, 1.3.6.1)..."
-              aria-label="Command palette search"
-              className="flex-1 bg-transparent px-1 py-0.5 rounded text-sm text-[var(--tui-ink-primary)] placeholder:text-[var(--tui-ink-soft)]"
-            />
-            <kbd className="px-1.5 py-0.5 text-[10px] font-mono rounded border border-[var(--tui-border-default)] text-[var(--tui-ink-muted)]">
-              ESC
-            </kbd>
-          </div>
-
-          <div className="max-h-[380px] overflow-y-auto py-2">
-            {groups.length === 0 ? (
-              <div className="py-10 text-center text-xs text-[var(--tui-ink-muted)]">
-                {searchingMibs ? 'Searching MIB catalog...' : 'No matching commands or OIDs.'}
-              </div>
-            ) : (
-              groups.map((group) => (
-                <div key={group.name} className="mb-2 last:mb-0">
-                  <div className="px-4 py-1 text-[11px] font-semibold text-[var(--tui-ink-muted)]">
-                    {group.name}
-                  </div>
-                  {group.items.map(({ action, globalIndex }) => {
-                    const active = globalIndex === selectedIndex;
-                    return (
-                      <button
-                        key={action.id}
-                        type="button"
-                        onMouseEnter={() => setSelectedIndex(globalIndex)}
-                        onClick={action.run}
-                        className={`w-full flex items-center justify-between gap-3 px-4 py-2 text-left text-xs transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-[var(--tui-brand-soft)] text-[var(--tui-ink-primary)]'
-                            : 'text-[var(--tui-ink-secondary)] hover:bg-[var(--tui-bg-hover)]'
-                        }`}
-                      >
-                        <span className="flex items-center gap-2.5 min-w-0">
-                          <span className="text-[var(--tui-ink-muted)] shrink-0">{action.icon}</span>
-                          <span className="font-medium text-[var(--tui-ink-primary)] truncate">
-                            {action.label}
-                          </span>
-                        </span>
-                        {action.hint && (
-                          <span className="font-mono text-[11px] text-[var(--tui-ink-muted)] truncate max-w-[230px]">
-                            {action.hint}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              ))
-            )}
-          </div>
-
-          <div className="px-4 py-2 border-t border-[var(--tui-border-default)] bg-[var(--tui-bg-subtle)] flex items-center justify-between text-[11px] text-[var(--tui-ink-muted)]">
-            <span>OIDs open in Walker · Notifications open in Traps</span>
-            <span className="font-mono">↑↓ Navigate · ↵ Select</span>
-          </div>
-        </Dialog.Content>
+        {paletteOpen && <CommandPaletteDialogContent />}
       </Dialog.Portal>
     </Dialog.Root>
   );

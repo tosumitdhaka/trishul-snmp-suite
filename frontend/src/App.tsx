@@ -1,20 +1,43 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { Loader2 } from 'lucide-react';
 import { useWorkbench } from './context/WorkbenchContext';
 import { AuthGate } from './components/AuthGate';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { WorkbenchShell } from './components/WorkbenchShell';
 import { CommandPalette } from './components/CommandPalette';
 import { ConfirmModal, ToastStack, TrishulMark } from './components/UiPrimitives';
-import { OverviewWorkspace } from './workspaces/OverviewWorkspace';
-import { SimulatorWorkspace } from './workspaces/SimulatorWorkspace';
-import { WalkerWorkspace } from './workspaces/WalkerWorkspace';
-import { TrapsWorkspace } from './workspaces/TrapsWorkspace';
-import { BrowserWorkspace } from './workspaces/BrowserWorkspace';
-import { MibsWorkspace } from './workspaces/MibsWorkspace';
-import { SettingsWorkspace } from './workspaces/SettingsWorkspace';
+
+const OverviewWorkspace = lazy(() =>
+  import('./workspaces/OverviewWorkspace').then((m) => ({ default: m.OverviewWorkspace }))
+);
+const SimulatorWorkspace = lazy(() =>
+  import('./workspaces/SimulatorWorkspace').then((m) => ({ default: m.SimulatorWorkspace }))
+);
+const WalkerWorkspace = lazy(() =>
+  import('./workspaces/WalkerWorkspace').then((m) => ({ default: m.WalkerWorkspace }))
+);
+const TrapsWorkspace = lazy(() =>
+  import('./workspaces/TrapsWorkspace').then((m) => ({ default: m.TrapsWorkspace }))
+);
+const BrowserWorkspace = lazy(() =>
+  import('./workspaces/BrowserWorkspace').then((m) => ({ default: m.BrowserWorkspace }))
+);
+const MibsWorkspace = lazy(() =>
+  import('./workspaces/MibsWorkspace').then((m) => ({ default: m.MibsWorkspace }))
+);
+const SettingsWorkspace = lazy(() =>
+  import('./workspaces/SettingsWorkspace').then((m) => ({ default: m.SettingsWorkspace }))
+);
+
+const WorkspaceFallback: React.FC = () => (
+  <div className="h-full min-h-[240px] flex items-center justify-center gap-2 text-xs font-mono text-[var(--tui-ink-muted)]">
+    <Loader2 className="w-4 h-4 animate-spin text-[var(--tui-brand)]" />
+    Loading workspace...
+  </div>
+);
 
 export const App: React.FC = () => {
-  const { authChecking, authenticated, activeWorkspace } = useWorkbench();
+  const { authChecking, authenticated, activeWorkspace, navigate } = useWorkbench();
 
   if (authChecking) {
     return (
@@ -59,7 +82,15 @@ export const App: React.FC = () => {
 
   return (
     <>
-      <WorkbenchShell>{renderWorkspace()}</WorkbenchShell>
+      <WorkbenchShell>
+        <ErrorBoundary
+          key={activeWorkspace}
+          title="Workspace Error"
+          onReturnOverview={() => navigate('overview')}
+        >
+          <Suspense fallback={<WorkspaceFallback />}>{renderWorkspace()}</Suspense>
+        </ErrorBoundary>
+      </WorkbenchShell>
       <CommandPalette />
       <ToastStack />
       <ConfirmModal />
