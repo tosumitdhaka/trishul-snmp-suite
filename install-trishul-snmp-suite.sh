@@ -6,14 +6,19 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="$SCRIPT_DIR/.env"
+ENV_EXAMPLE_FILE="$SCRIPT_DIR/.env.example"
+ENV_DEFAULTS_FILE="$ENV_FILE"
+if [ ! -f "$ENV_DEFAULTS_FILE" ] && [ -f "$ENV_EXAMPLE_FILE" ]; then
+    ENV_DEFAULTS_FILE="$ENV_EXAMPLE_FILE"
+fi
 
 read_env_default() {
     local key="$1"
     local fallback="$2"
     local value=""
 
-    if [ -f "$ENV_FILE" ]; then
-        value="$(grep -E "^${key}=" "$ENV_FILE" 2>/dev/null | tail -n1 | cut -d= -f2-)"
+    if [ -f "$ENV_DEFAULTS_FILE" ]; then
+        value="$(grep -E "^${key}=" "$ENV_DEFAULTS_FILE" 2>/dev/null | tail -n1 | cut -d= -f2-)"
     fi
 
     if [ -n "$value" ]; then
@@ -52,7 +57,7 @@ DEFAULT_DOCKER_LOG_MAX_FILE="$(read_env_default DOCKER_LOG_MAX_FILE 5)"
 
 APP_VERSION="${APP_VERSION:-${DEFAULT_APP_VERSION}}"
 
-GHCR_USER="tosumitdhaka"
+GHCR_USER="${GHCR_USER:-tosumitdhaka}"
 APP_GHCR_IMAGE="ghcr.io/${GHCR_USER}/trishul-snmp-suite:latest"
 APP_LOCAL_IMAGE="trishul-snmp-suite-local:${APP_VERSION}"
 CONTAINER_NAME="trishul-snmp-suite"
@@ -277,7 +282,7 @@ show_usage() {
     echo "  LOG_DESTINATION         - App log destination inside the container (default: stdout)"
     echo "  DOCKER_LOG_MAX_SIZE     - Docker json-file max-size rotation limit (default: 10m)"
     echo "  DOCKER_LOG_MAX_FILE     - Docker json-file max-file rotation count (default: 5)"
-    echo "  APP_VERSION             - Local image tag override (default: .env APP_VERSION)"
+    echo "  APP_VERSION             - Local image tag override (default: .env or .env.example APP_VERSION)"
     echo "  GHCR_TOKEN              - GitHub PAT for GHCR if needed"
     echo "  TRISHUL_IMAGE_SOURCE    - ghcr or local (default: ghcr)"
     echo "  TRISHUL_IMAGE           - Image reference override"
@@ -569,14 +574,15 @@ wait_for_app() {
     echo -n "Waiting for application on port ${port}"
     local i=0
     while [ $i -lt 30 ]; do
-        if python3 -c "
-import urllib.request, sys
+        if python3 -c '
+import sys, urllib.request
+port = sys.argv[1]
 try:
-    urllib.request.urlopen('http://127.0.0.1:${port}/api/health', timeout=2)
+    urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=2)
     sys.exit(0)
 except Exception:
     sys.exit(1)
-" 2>/dev/null; then
+' "$port" 2>/dev/null; then
             echo -e " ${GREEN}ready${NC}"
             return 0
         fi
@@ -619,14 +625,15 @@ status_probe_ports() {
 
 probe_meta_version_for_port() {
     local port="$1"
-    python3 -c "
-import urllib.request, json
+    python3 -c '
+import json, sys, urllib.request
+port = sys.argv[1]
 try:
-    response = urllib.request.urlopen('http://127.0.0.1:${port}/api/meta', timeout=3)
-    print(json.loads(response.read()).get('version', 'unknown'))
+    response = urllib.request.urlopen(f"http://127.0.0.1:{port}/api/meta", timeout=3)
+    print(json.loads(response.read()).get("version", "unknown"))
 except Exception:
-    print('unavailable')
-" 2>/dev/null
+    print("unavailable")
+' "$port" 2>/dev/null
 }
 
 print_access_info() {
@@ -681,6 +688,8 @@ run_container() {
     docker run -d \
         "${DOCKER_PLATFORM_ARGS[@]}" \
         --name "$CONTAINER_NAME" \
+        --cap-drop=ALL \
+        --security-opt=no-new-privileges:true \
         --label "trishul.app_port=${APP_PORT}" \
         --label "trishul.compat_port=${BACKEND_COMPAT_PORT}" \
         --log-driver json-file \
@@ -821,13 +830,16 @@ restore_data() {
     mapfile -t DOCKER_PLATFORM_ARGS < <(docker_platform_args)
     stop_container
     ensure_volume
+    local backup_dir backup_basename
+    backup_dir="$(cd "$(dirname "$backup_file")" && pwd)"
+    backup_basename="$(basename "$backup_file")"
     echo "Restoring from: $backup_file"
     docker run --rm \
         "${DOCKER_PLATFORM_ARGS[@]}" \
         -v "${VOLUME_NAME}:/data" \
-        -v "${PWD}:/backup" \
+        -v "${backup_dir}:/backup:ro" \
         "$APP_IMAGE" \
-        sh -c "rm -rf /data/* && tar xzf /backup/${backup_file} -C /data"
+        sh -c 'find /data -mindepth 1 -delete && tar xzf "/backup/$1" -C /data' _ "$backup_basename"
     echo -e "${GREEN}Data restored${NC}"
     echo -e "${BLUE}Run '$0 up' or '$0 up-local' to restart.${NC}"
 }

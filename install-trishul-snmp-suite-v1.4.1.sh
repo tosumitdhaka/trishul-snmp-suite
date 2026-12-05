@@ -566,13 +566,16 @@ restore_data() {
     mapfile -t DOCKER_PLATFORM_ARGS < <(docker_platform_args)
     stop_container
     ensure_volume
+    local backup_dir backup_basename
+    backup_dir="$(cd "$(dirname "$backup_file")" && pwd)"
+    backup_basename="$(basename "$backup_file")"
     echo "Restoring from: $backup_file"
     docker run --rm \
         "${DOCKER_PLATFORM_ARGS[@]}" \
         -v "${VOLUME_NAME}:/data" \
-        -v "${PWD}:/backup" \
+        -v "${backup_dir}:/backup:ro" \
         "$APP_IMAGE" \
-        sh -c "rm -rf /data/* && tar xzf /backup/${backup_file} -C /data"
+        sh -c 'find /data -mindepth 1 -delete && tar xzf "/backup/$1" -C /data' _ "$backup_basename"
     echo -e "${GREEN}Data restored${NC}"
     echo -e "${BLUE}Run '$0 up' or '$0 up-cached' to restart.${NC}"
 }

@@ -1,9 +1,14 @@
 services:
   app:
-    image: ghcr.io/tosumitdhaka/trishul-snmp-suite:latest
+    image: ${TRISHUL_IMAGE:-ghcr.io/tosumitdhaka/trishul-snmp-suite:${APP_VERSION:-2.3.0}}
     container_name: trishul-snmp-suite
     env_file:
-      - .env
+      - path: .env
+        required: false
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
     ports:
       - "${APP_PORT:-8980}:8000"
       - "${SNMP_PORT:-1061}:${SNMP_PORT:-1061}/udp"
@@ -34,7 +39,7 @@ services:
       options:
         max-size: "${DOCKER_LOG_MAX_SIZE:-10m}"
         max-file: "${DOCKER_LOG_MAX_FILE:-5}"
-    restart: always
+    restart: unless-stopped
 
 volumes:
   trishul-snmp-suite-data:
