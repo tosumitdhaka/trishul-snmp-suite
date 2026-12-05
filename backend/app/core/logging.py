@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import logging
 from logging.handlers import RotatingFileHandler
+import sys
+import time
 
 from app.core.config import Settings, get_settings
 
@@ -27,6 +28,12 @@ class _UvicornLifecycleFilter(logging.Filter):
         return any(message.startswith(prefix) for prefix in _UVICORN_LIFECYCLE_PREFIXES)
 
 
+def _build_formatter() -> logging.Formatter:
+    formatter = logging.Formatter(LOG_FORMAT)
+    formatter.converter = time.gmtime
+    return formatter
+
+
 def configure_logging(
     settings_or_level: Settings | str | None = None,
     *,
@@ -41,11 +48,11 @@ def configure_logging(
 
     log_level = getattr(logging, str(level_name).upper(), logging.INFO)
 
-    formatter = logging.Formatter(LOG_FORMAT)
+    formatter = _build_formatter()
 
     handlers: list[logging.Handler] = []
     if settings.stdout_logging_enabled:
-        stream_handler = logging.StreamHandler()
+        stream_handler = logging.StreamHandler(sys.stdout)
         stream_handler.setFormatter(formatter)
         handlers.append(stream_handler)
     if settings.file_logging_enabled:
@@ -122,13 +129,4 @@ def emit_backend_log(
     if level_no < configured_level:
         return
 
-    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S,%f")[:-3]
-    level_name = logging.getLevelName(level_no)
-    line = f"{timestamp} {level_name} {logger_name}: {message}"
-    if active_settings.file_logging_enabled:
-        log_path = active_settings.log_file
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        with log_path.open("a", encoding="utf-8") as handle:
-            handle.write(line + "\n")
-    if active_settings.stdout_logging_enabled:
-        print(line, flush=True)
+    logging.getLogger(logger_name).log(level_no, "%s", message)

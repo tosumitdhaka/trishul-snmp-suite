@@ -19,6 +19,7 @@ from app.db.migrations import upgrade_database
 from app.db.session import get_engine
 from app.services.bundle_state import set_bundle
 from app.services.bundles import BundleService, BundleServiceError
+from app.services.realtime import ws_manager
 from app.services.state_store import init_state_store
 from app.services.runtime import shutdown_runtime_service
 
@@ -34,6 +35,7 @@ class SPAStaticFiles(StaticFiles):
         if response.status_code == 404 and scope["method"] == "GET":
             return await super().get_response("index.html", scope)
         return response
+
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +124,10 @@ async def lifespan(_: FastAPI):
         logger.info("Application shutdown requested.")
         shutdown_failed = False
         try:
+            await ws_manager.shutdown()
+        except Exception:
+            logger.exception("WebSocket shutdown failed during application shutdown")
+        try:
             await shutdown_runtime_service()
         except Exception:
             shutdown_failed = True
@@ -135,7 +141,6 @@ async def lifespan(_: FastAPI):
 
 def create_app() -> FastAPI:
     settings = get_settings()
-    configure_logging(settings, announce=False)
     application = FastAPI(
         title=settings.app_name,
         version=settings.app_version,
@@ -160,6 +165,14 @@ def create_app() -> FastAPI:
     )
 
     @application.middleware("http")
+    async def security_headers_middleware(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        return response
+
+    @application.middleware("http")
     async def request_logging_middleware(request: Request, call_next):
         started_at = time.perf_counter()
         try:
@@ -170,7 +183,6 @@ def create_app() -> FastAPI:
                 f"HTTP {request.method} {request.url.path} failed after {elapsed_ms:.2f}ms "
                 f"from {request.client.host if request.client is not None else '-'}"
             )
-            emit_backend_log(message, level="ERROR", logger_name="app.http", settings=settings)
             logger.exception(message)
             raise
 

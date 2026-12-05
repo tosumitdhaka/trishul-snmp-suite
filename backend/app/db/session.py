@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 from collections.abc import Generator
-from functools import lru_cache
+import threading
 
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import get_settings
+
+_ENGINE_LOCK = threading.Lock()
+_ENGINES: dict[str, Engine] = {}
 
 
 def _connect_args(database_url: str) -> dict[str, bool]:
@@ -15,14 +18,33 @@ def _connect_args(database_url: str) -> dict[str, bool]:
     return {}
 
 
-@lru_cache
+def _configure_sqlite_pragmas(dbapi_connection, _connection_record) -> None:
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.execute("PRAGMA busy_timeout=15000")
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA temp_store=MEMORY")
+    finally:
+        cursor.close()
+
+
 def _get_engine(database_url: str) -> Engine:
-    return create_engine(
-        database_url,
-        future=True,
-        pool_pre_ping=True,
-        connect_args=_connect_args(database_url),
-    )
+    with _ENGINE_LOCK:
+        engine = _ENGINES.get(database_url)
+        if engine is not None:
+            return engine
+        engine = create_engine(
+            database_url,
+            future=True,
+            pool_pre_ping=True,
+            connect_args=_connect_args(database_url),
+        )
+        if database_url.startswith("sqlite"):
+            event.listen(engine, "connect", _configure_sqlite_pragmas)
+        _ENGINES[database_url] = engine
+        return engine
 
 
 def get_engine(database_url: str | None = None) -> Engine:
@@ -49,4 +71,11 @@ def get_db() -> Generator[Session, None, None]:
 
 
 def reset_db_runtime() -> None:
-    _get_engine.cache_clear()
+    with _ENGINE_LOCK:
+        engines = list(_ENGINES.values())
+        _ENGINES.clear()
+    for engine in engines:
+        try:
+            engine.dispose()
+        except Exception:
+            pass
