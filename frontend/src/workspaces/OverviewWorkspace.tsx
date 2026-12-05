@@ -15,17 +15,19 @@ import {
 import { api } from '../lib/api';
 import { formatRelativeTime, formatUptime } from '../lib/workbench';
 import { useWorkbench } from '../context/WorkbenchContext';
+import {
+  useRecentTraps,
+  useSimulatorLogs,
+  useSimulatorStatus,
+  useStats,
+  useTrapStatus,
+} from '../context/telemetryStore';
 import { StatusLabel } from '../components/UiPrimitives';
 import type { WorkspaceId } from '../types/api';
 
 export const OverviewWorkspace: React.FC = () => {
   const {
-    simulatorStatus,
-    trapStatus,
     mibSummary,
-    stats,
-    simulatorLogs,
-    recentTraps,
     navigate,
     notify,
     confirm,
@@ -33,6 +35,11 @@ export const OverviewWorkspace: React.FC = () => {
     toggleSimulator,
     toggleTrapReceiver,
   } = useWorkbench();
+  const simulatorStatus = useSimulatorStatus();
+  const trapStatus = useTrapStatus();
+  const stats = useStats();
+  const simulatorLogs = useSimulatorLogs();
+  const recentTraps = useRecentTraps();
 
   const [busyService, setBusyService] = useState<'sim' | 'trap' | null>(null);
 
@@ -317,7 +324,7 @@ export const OverviewWorkspace: React.FC = () => {
               .reverse()
               .map((entry, idx) => (
                 <div
-                  key={`log-${idx}-${entry.time}`}
+                  key={entry.id ?? `log-${idx}-${entry.time}`}
                   className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs hover:bg-[var(--tui-bg-hover)] transition-colors"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
