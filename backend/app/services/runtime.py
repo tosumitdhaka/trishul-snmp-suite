@@ -3,12 +3,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import time
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
@@ -16,6 +17,7 @@ from app.core.config import Settings, get_settings
 from app.core.logging import emit_backend_log
 from app.db.session import create_session_factory
 from app.models import BundleSet
+from app.services import bundle_state
 from app.services.history import EventHistoryService, EventHistoryServiceError
 from app.services.mib_metadata import constraint_violation, effective_constraints
 from app.services.realtime import (
@@ -25,25 +27,12 @@ from app.services.realtime import (
     schedule_stats_broadcast,
 )
 from trishul_snmp.errors import (
-    BundleValidationError,
     ProtocolError,
     TransportError,
+    TsnmpError,
     UnknownOidError,
     UnknownSymbolError,
 )
-from trishul_snmp import (
-    CounterRule,
-    InMemoryObjectSource,
-    RandomNumericRule,
-    SimulationRule,
-    TimestampRule,
-    UptimeRule,
-)
-from trishul_snmp.manager import V2cManager
-from trishul_snmp.mib import MibBundle, load_bundle
-from trishul_snmp.mib.render import enrich_varbinds
-from trishul_snmp.notify import NotificationEvent, V2cNotificationListener, V2cNotifier, decode_notification
-from trishul_snmp.responder import V2cResponder
 from trishul_snmp.types import (
     Counter32Value,
     Counter64Value,
@@ -62,12 +51,64 @@ from trishul_snmp.types import (
     TimeTicksValue,
     VarBind,
 )
-from trishul_snmp.wire.message import (
-    SNMP_V2C_VERSION,
-    SnmpMessage,
-    decode_message,
-    encode_message,
-)
+
+if TYPE_CHECKING:
+    from trishul_snmp import InMemoryObjectSource, SimulationRule
+    from trishul_snmp.mib import MibBundle
+    from trishul_snmp.notify import NotificationEvent
+    from trishul_snmp.wire.message import SnmpMessage
+
+# Lazy module-level extension points so heavy trishul_snmp transport/MIB
+# modules are not imported until first use while preserving monkeypatch hooks.
+SnmpClientPool: Any = None
+V2cManager: Any = None
+V2cResponder: Any = None
+V2cNotifier: Any = None
+V2cNotificationListener: Any = None
+decode_notification: Any = None
+load_bundle: Any = None
+
+
+def _get_client_pool_class() -> Any:
+    if SnmpClientPool is not None:
+        return SnmpClientPool
+    from trishul_snmp import SnmpClientPool as cls
+    return cls
+
+
+def _get_v2c_responder_class() -> Any:
+    if V2cResponder is not None:
+        return V2cResponder
+    from trishul_snmp.responder import V2cResponder as cls
+    return cls
+
+
+def _get_v2c_notifier_class() -> Any:
+    if V2cNotifier is not None:
+        return V2cNotifier
+    from trishul_snmp.notify import V2cNotifier as cls
+    return cls
+
+
+def _get_v2c_listener_class() -> Any:
+    if V2cNotificationListener is not None:
+        return V2cNotificationListener
+    from trishul_snmp.notify import V2cNotificationListener as cls
+    return cls
+
+
+def _get_decode_notification() -> Any:
+    if decode_notification is not None:
+        return decode_notification
+    from trishul_snmp.notify import decode_notification as fn
+    return fn
+
+
+def _get_load_bundle() -> Any:
+    if load_bundle is not None:
+        return load_bundle
+    from trishul_snmp.mib import load_bundle as fn
+    return fn
 
 EVENT_BUFFER_LIMIT = 200
 _RULE_KIND_ALIASES = {
@@ -104,6 +145,18 @@ _SNMP_VALUE_ALIASES = {
 }
 _SYS_UPTIME_INSTANCE_OID = (1, 3, 6, 1, 2, 1, 1, 3, 0)
 _SNMP_TRAP_OID_INSTANCE_OID = (1, 3, 6, 1, 6, 3, 1, 1, 4, 1, 0)
+_SNMPV1_GENERIC_TRAP_OIDS: dict[int, tuple[int, ...]] = {
+    0: (1, 3, 6, 1, 6, 3, 1, 1, 5, 1),  # coldStart
+    1: (1, 3, 6, 1, 6, 3, 1, 1, 5, 2),  # warmStart
+    2: (1, 3, 6, 1, 6, 3, 1, 1, 5, 3),  # linkDown
+    3: (1, 3, 6, 1, 6, 3, 1, 1, 5, 4),  # linkUp
+    4: (1, 3, 6, 1, 6, 3, 1, 1, 5, 5),  # authenticationFailure
+    5: (1, 3, 6, 1, 6, 3, 1, 1, 5, 6),  # egpNeighborLoss
+}
+DEFAULT_WALK_MAX_OIDS = 10_000
+DEFAULT_WALK_TIMEOUT_SECONDS = 60.0
+_SHUTDOWN_TASK_TIMEOUT_SECONDS = 5.0
+_STATS_BROADCAST_MIN_INTERVAL_SECONDS = 0.25
 _SIMULATOR_PDU_LABELS = {
     "GET": "GET",
     "GET_NEXT": "GETNEXT",
@@ -181,7 +234,14 @@ class RuntimeService:
         self.history_service = EventHistoryService(self.settings)
 
         self._lock = asyncio.Lock()
-        self._responder: V2cResponder | None = None
+        self._responder_lifecycle_lock = asyncio.Lock()
+        self._listener_lifecycle_lock = asyncio.Lock()
+        self._client_pool_lock = asyncio.Lock()
+
+        self._client_pool: Any = None
+        self._client_pool_loop: asyncio.AbstractEventLoop | None = None
+
+        self._responder: Any = None
         self._responder_task: asyncio.Task[None] | None = None
         self._responder_binding: RuntimeBinding | None = None
         self._responder_source: InMemoryObjectSource | None = None
@@ -190,8 +250,11 @@ class RuntimeService:
         self._responder_last_error: str | None = None
         self._responder_request_count = 0
         self._responder_last_activity: str | None = None
+        self._last_stats_broadcast_at: float = 0.0
+        self._stats_broadcast_interval: float = _STATS_BROADCAST_MIN_INTERVAL_SECONDS
+        self._pending_stats_broadcast_handle: asyncio.TimerHandle | None = None
 
-        self._listener: V2cNotificationListener | None = None
+        self._listener: Any = None
         self._listener_task: asyncio.Task[None] | None = None
         self._listener_binding: RuntimeBinding | None = None
         self._listener_last_error: str | None = None
@@ -199,9 +262,42 @@ class RuntimeService:
         self._recent_events: deque[dict[str, Any]] = deque(maxlen=EVENT_BUFFER_LIMIT)
         self._simulator_activity: deque[dict[str, Any]] = deque(maxlen=EVENT_BUFFER_LIMIT)
 
+    async def _get_client_pool(self, *, bundle: MibBundle | None) -> Any:
+        loop = asyncio.get_running_loop()
+        async with self._client_pool_lock:
+            if self._client_pool is not None and self._client_pool_loop is not loop:
+                self._client_pool = None
+                self._client_pool_loop = None
+            if self._client_pool is None:
+                pool_cls = _get_client_pool_class()
+                pool = pool_cls(bundle=bundle)
+                await pool.open()
+                self._client_pool = pool
+                self._client_pool_loop = loop
+            else:
+                self._client_pool._bundle = bundle
+            return self._client_pool
+
+    async def _close_client_pool(self) -> None:
+        async with self._client_pool_lock:
+            pool = self._client_pool
+            self._client_pool = None
+            self._client_pool_loop = None
+        if pool is not None:
+            try:
+                await pool.close()
+            except (OSError, TsnmpError, RuntimeError):
+                pass
+
     async def shutdown(self) -> None:
-        await self._shutdown_responder()
-        await self._shutdown_listener()
+        if self._pending_stats_broadcast_handle is not None:
+            self._pending_stats_broadcast_handle.cancel()
+            self._pending_stats_broadcast_handle = None
+        async with self._responder_lifecycle_lock:
+            await self._shutdown_responder()
+        async with self._listener_lifecycle_lock:
+            await self._shutdown_listener()
+        await self._close_client_pool()
 
     async def get_state(self) -> dict[str, Any]:
         active_bundle = self._get_active_bundle_identity()
@@ -280,6 +376,27 @@ class RuntimeService:
             )
         return responder
 
+    async def get_listener_status(self) -> dict[str, Any]:
+        """Lightweight listener scalars for the traps status endpoint."""
+        active_bundle = self._get_active_bundle_identity()
+        async with self._lock:
+            binding = self._listener_binding
+            running = (
+                self._listener is not None
+                and self._listener_task is not None
+                and not self._listener_task.done()
+            )
+            listener = self._serialize_binding_state(
+                binding=binding,
+                running=running,
+                local_address=self._listener.local_address if self._listener is not None else None,
+                last_error=self._listener_last_error,
+                configured_objects=None,
+                configured_rules=None,
+                active_bundle=active_bundle,
+            )
+        return listener
+
     def _create_responder(
         self,
         *,
@@ -289,8 +406,10 @@ class RuntimeService:
         source: InMemoryObjectSource | None,
         objects: tuple[tuple[str, SnmpValueType], ...],
         bundle: MibBundle | None,
-    ) -> V2cResponder:
-        base_class = V2cResponder
+    ) -> Any:
+        from trishul_snmp.wire.message import SNMP_V2C_VERSION, decode_message, encode_message
+
+        base_class = _get_v2c_responder_class()
         on_request = self._record_responder_request
         on_encode_error = self._record_responder_encode_error
 
@@ -357,100 +476,122 @@ class RuntimeService:
         objects: Sequence[dict[str, Any]] | None = None,
         rules: Sequence[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        bundle, active_bundle = self._load_active_bundle()
-        prepared_objects = (
-            self._parse_runtime_objects(objects, bundle=bundle)
-            if objects is not None
-            else await self._current_responder_objects()
-        )
-        prepared_rules = (
-            self._parse_runtime_rules(rules, bundle=bundle)
-            if rules is not None
-            else await self._current_responder_rules()
-        )
-
-        normalized_communities = self._normalize_communities(communities)
-        responder_source: InMemoryObjectSource | None = None
-        responder: V2cResponder | None = None
-        try:
-            if prepared_rules:
-                responder_source = InMemoryObjectSource(bundle=bundle)
-                for spec in prepared_objects:
-                    responder_source.set_object(spec.oid, spec.value)
-                for spec in prepared_rules:
-                    rule_or_value = spec.rule
-                    responder_source.set_object(spec.oid, rule_or_value)
-            responder = self._create_responder(
-                host=host,
-                port=port,
-                communities=normalized_communities,
-                source=responder_source,
-                objects=() if responder_source is not None else self._runtime_object_inputs(prepared_objects),
-                bundle=bundle,
+        async with self._responder_lifecycle_lock:
+            bundle, active_bundle = self._load_active_bundle()
+            prepared_objects = (
+                self._parse_runtime_objects(objects, bundle=bundle)
+                if objects is not None
+                else await self._current_responder_objects()
             )
+            prepared_rules = (
+                self._parse_runtime_rules(rules, bundle=bundle)
+                if rules is not None
+                else await self._current_responder_rules()
+            )
+
+            normalized_communities = self._normalize_communities(communities)
+            responder_source: InMemoryObjectSource | None = None
+            responder: Any = None
             try:
-                await responder.open()
-            except (OSError, ProtocolError, RuntimeError, TransportError, ValueError):
-                # The only expected bind conflict is a responder already bound
-                # to this exact address (restart-in-place). Free it and retry
-                # the bind once; a failure on a NEW address leaves the running
-                # responder untouched.
-                if not await self._same_responder_address(host=host, port=port):
-                    raise
-                await self._shutdown_responder(clear_error=False)
-                await responder.open()
-        except (
-            BundleValidationError,
-            OSError,
-            ProtocolError,
-            RuntimeError,
-            TransportError,
-            UnknownSymbolError,
-            ValueError,
-        ) as exc:
-            if responder is not None and hasattr(responder, "close"):
+                if prepared_rules:
+                    from trishul_snmp import InMemoryObjectSource
+
+                    responder_source = InMemoryObjectSource(bundle=bundle)
+                    for spec in prepared_objects:
+                        responder_source.set_object(spec.oid, spec.value)
+                    for spec in prepared_rules:
+                        rule_or_value = spec.rule
+                        responder_source.set_object(spec.oid, rule_or_value)
+                responder = self._create_responder(
+                    host=host,
+                    port=port,
+                    communities=normalized_communities,
+                    source=responder_source,
+                    objects=() if responder_source is not None else self._runtime_object_inputs(prepared_objects),
+                    bundle=bundle,
+                )
                 try:
-                    await responder.close()
-                except (OSError, TransportError):
-                    pass
-            raise RuntimeServiceError(str(exc)) from exc
+                    await responder.open()
+                except (OSError, TsnmpError, RuntimeError, ValueError):
+                    # The only expected bind conflict is a responder already bound
+                    # to this exact address (restart-in-place). Free it and retry
+                    # the bind once; a failure on a NEW address leaves the running
+                    # responder untouched.
+                    if not await self._same_responder_address(host=host, port=port):
+                        raise
+                    await self._shutdown_responder(clear_error=False)
+                    await responder.open()
+            except (TsnmpError, OSError, RuntimeError, ValueError) as exc:
+                if responder is not None and hasattr(responder, "close"):
+                    try:
+                        await responder.close()
+                    except (OSError, TsnmpError):
+                        pass
+                raise RuntimeServiceError(str(exc)) from exc
 
-        # The new responder is bound and ready — swap out the previous one so a
-        # restart on a different address does not leave the old responder
-        # serving stale objects on the old port.
-        await self._shutdown_responder(clear_error=False)
-        task = asyncio.create_task(
-            self._run_responder(responder),
-            name="trishul-runtime-responder",
-        )
-        async with self._lock:
-            self._responder = responder
-            self._responder_task = task
-            self._responder_binding = RuntimeBinding(
-                host=host,
-                port=port,
-                communities=normalized_communities,
-                bundle_set_id=active_bundle["id"] if active_bundle is not None else None,
+            # The new responder is bound and ready — swap out the previous one so a
+            # restart on a different address does not leave the old responder
+            # serving stale objects on the old port.
+            await self._shutdown_responder(clear_error=False)
+            task = asyncio.create_task(
+                self._run_responder(responder),
+                name="trishul-runtime-responder",
             )
-            self._responder_source = responder_source
-            self._responder_objects = list(prepared_objects)
-            self._responder_rules = list(prepared_rules)
-            self._responder_last_error = None
-            self._responder_request_count = 0
-            self._responder_last_activity = None
+            async with self._lock:
+                self._responder = responder
+                self._responder_task = task
+                self._responder_binding = RuntimeBinding(
+                    host=host,
+                    port=port,
+                    communities=normalized_communities,
+                    bundle_set_id=active_bundle["id"] if active_bundle is not None else None,
+                )
+                self._responder_source = responder_source
+                self._responder_objects = list(prepared_objects)
+                self._responder_rules = list(prepared_rules)
+                self._responder_last_error = None
+                self._responder_request_count = 0
+                self._responder_last_activity = None
 
-        state = await self.get_state()
-        self._append_simulator_activity(
-            {
-                "level": "success",
-                "message": f"Simulator started on UDP {port}",
-                "request_type": "LIFECYCLE",
+            state = await self.get_state()
+            self._append_simulator_activity(
+                {
+                    "level": "success",
+                    "message": f"Simulator started on UDP {port}",
+                    "request_type": "LIFECYCLE",
+                }
+            )
+            return {
+                "active_bundle": state["active_bundle"],
+                "responder": state["responder"],
             }
-        )
-        return {
-            "active_bundle": state["active_bundle"],
-            "responder": state["responder"],
-        }
+
+    def _schedule_throttled_stats_broadcast(self) -> None:
+        now = time.monotonic()
+        elapsed = now - self._last_stats_broadcast_at
+        if elapsed >= self._stats_broadcast_interval:
+            if self._pending_stats_broadcast_handle is not None:
+                self._pending_stats_broadcast_handle.cancel()
+                self._pending_stats_broadcast_handle = None
+            self._last_stats_broadcast_at = now
+            schedule_stats_broadcast(settings=self.settings)
+            return
+        if self._pending_stats_broadcast_handle is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._last_stats_broadcast_at = now
+            schedule_stats_broadcast(settings=self.settings)
+            return
+        remaining = max(0.0, self._stats_broadcast_interval - elapsed)
+
+        def _flush() -> None:
+            self._pending_stats_broadcast_handle = None
+            self._last_stats_broadcast_at = time.monotonic()
+            schedule_stats_broadcast(settings=self.settings)
+
+        self._pending_stats_broadcast_handle = loop.call_later(remaining, _flush)
 
     def _record_responder_request(self, request: SnmpMessage, response: SnmpMessage) -> None:
         self._responder_request_count += 1
@@ -458,7 +599,7 @@ class RuntimeService:
         activity = self._build_simulator_activity_entry(request, response)
         self._append_simulator_activity(activity)
         self._emit_runtime_log(str(activity.get("message") or "Simulator request served."))
-        schedule_stats_broadcast(settings=self.settings)
+        self._schedule_throttled_stats_broadcast()
 
     def _record_responder_encode_error(self) -> None:
         message = (
@@ -481,7 +622,11 @@ class RuntimeService:
             return (
                 binding is not None
                 and binding.port == port
-                and (binding.host == host or host in ("0.0.0.0", ""))
+                and (
+                    binding.host == host
+                    or host in ("0.0.0.0", "")
+                    or binding.host in ("0.0.0.0", "")
+                )
             )
 
     async def _same_listener_address(self, *, host: str, port: int) -> bool:
@@ -490,27 +635,32 @@ class RuntimeService:
             return (
                 binding is not None
                 and binding.port == port
-                and (binding.host == host or host in ("0.0.0.0", ""))
+                and (
+                    binding.host == host
+                    or host in ("0.0.0.0", "")
+                    or binding.host in ("0.0.0.0", "")
+                )
             )
 
     async def stop_responder(self) -> dict[str, Any]:
-        was_running = False
-        async with self._lock:
-            was_running = self._responder is not None and self._responder_task is not None and not self._responder_task.done()
-        await self._shutdown_responder()
-        state = await self.get_state()
-        if was_running:
-            self._append_simulator_activity(
-                {
-                    "level": "info",
-                    "message": "Simulator stopped.",
-                    "request_type": "LIFECYCLE",
-                }
-            )
-        return {
-            "active_bundle": state["active_bundle"],
-            "responder": state["responder"],
-        }
+        async with self._responder_lifecycle_lock:
+            was_running = False
+            async with self._lock:
+                was_running = self._responder is not None and self._responder_task is not None and not self._responder_task.done()
+            await self._shutdown_responder()
+            state = await self.get_state()
+            if was_running:
+                self._append_simulator_activity(
+                    {
+                        "level": "info",
+                        "message": "Simulator stopped.",
+                        "request_type": "LIFECYCLE",
+                    }
+                )
+            return {
+                "active_bundle": state["active_bundle"],
+                "responder": state["responder"],
+            }
 
     async def set_responder_objects(
         self,
@@ -537,20 +687,26 @@ class RuntimeService:
             responder_source = self._responder_source
             configured_objects = list(self._responder_objects)
 
-        if responder_source is not None:
-            if replace:
-                for spec in prepared_objects:
-                    responder_source.set_object(spec.oid, spec.value)
-            else:
-                for spec in prepared_objects:
-                    responder_source.set_object(spec.oid, spec.value)
-        elif responder is not None:
-            try:
-                if replace:
-                    responder.clear_objects()
-                responder.set_objects(self._runtime_object_inputs(prepared_objects))
-            except (ProtocolError, RuntimeError, UnknownSymbolError, ValueError) as exc:
-                raise RuntimeServiceError(str(exc)) from exc
+            if responder_source is not None:
+                try:
+                    if replace:
+                        responder_source.clear()
+                        for spec in self._responder_objects:
+                            responder_source.set_object(spec.oid, spec.value)
+                        for rule_spec in self._responder_rules:
+                            responder_source.set_object(rule_spec.oid, rule_spec.rule)
+                    else:
+                        for spec in prepared_objects:
+                            responder_source.set_object(spec.oid, spec.value)
+                except (TsnmpError, RuntimeError, ValueError) as exc:
+                    raise RuntimeServiceError(str(exc)) from exc
+            elif responder is not None:
+                try:
+                    if replace:
+                        responder.clear_objects()
+                    responder.set_objects(self._runtime_object_inputs(prepared_objects))
+                except (TsnmpError, RuntimeError, ValueError) as exc:
+                    raise RuntimeServiceError(str(exc)) from exc
 
         state = await self.get_state()
         state["responder"]["configured_object_count"] = len(configured_objects)
@@ -645,39 +801,71 @@ class RuntimeService:
         root: str,
         bulk: bool = True,
         max_repetitions: int = 10,
+        max_oids: int = DEFAULT_WALK_MAX_OIDS,
+        walk_timeout: float = DEFAULT_WALK_TIMEOUT_SECONDS,
     ) -> dict[str, Any]:
         normalized_root = self._require_target(root, field_name="root")
+        if max_oids < 1:
+            raise RuntimeServiceError("max_oids must be at least 1")
+        if walk_timeout <= 0:
+            raise RuntimeServiceError("walk_timeout must be greater than 0")
         bundle, active_bundle = self._load_active_bundle()
+        varbinds: list[VarBind] = []
+        truncated = False
 
-        try:
-            async with V2cManager(
-                host=host,
+        async def _execute_walk() -> None:
+            nonlocal varbinds, truncated
+            if V2cManager is not None:
+                async with V2cManager(
+                    host=host,
+                    port=port,
+                    community=community,
+                    timeout=timeout,
+                    retries=retries,
+                    bundle=bundle,
+                ) as manager:
+                    if bulk:
+                        raw = await manager.bulkwalk(
+                            normalized_root,
+                            max_repetitions=max_repetitions,
+                        )
+                    else:
+                        raw = await manager.walk(
+                            normalized_root,
+                            bulk=False,
+                            max_repetitions=max_repetitions,
+                        )
+                raw_list = list(raw)
+                if len(raw_list) > max_oids:
+                    varbinds = raw_list[:max_oids]
+                    truncated = True
+                else:
+                    varbinds = raw_list
+                return
+
+            pool = await self._get_client_pool(bundle=bundle)
+            async for varbind in pool.iter_walk(
+                host,
+                normalized_root,
+                bulk=bulk,
+                max_repetitions=max_repetitions,
                 port=port,
                 community=community,
                 timeout=timeout,
                 retries=retries,
-                bundle=bundle,
-            ) as manager:
-                if bulk:
-                    varbinds = await manager.bulkwalk(
-                        normalized_root,
-                        max_repetitions=max_repetitions,
-                    )
-                else:
-                    varbinds = await manager.walk(
-                        normalized_root,
-                        bulk=False,
-                        max_repetitions=max_repetitions,
-                    )
-        except (
-            BundleValidationError,
-            OSError,
-            ProtocolError,
-            RuntimeError,
-            TransportError,
-            UnknownSymbolError,
-            ValueError,
-        ) as exc:
+            ):
+                if len(varbinds) >= max_oids:
+                    truncated = True
+                    break
+                varbinds.append(varbind)
+
+        try:
+            await asyncio.wait_for(_execute_walk(), timeout=walk_timeout)
+        except asyncio.TimeoutError as exc:
+            raise RuntimeServiceError(
+                f"SNMP walk timed out after {walk_timeout:g}s"
+            ) from exc
+        except (TsnmpError, OSError, RuntimeError, ValueError) as exc:
             raise RuntimeServiceError(str(exc)) from exc
 
         return {
@@ -692,6 +880,7 @@ class RuntimeService:
             ),
             "root": normalized_root,
             "count": len(varbinds),
+            "truncated": truncated,
             "varbinds": [self._serialize_varbind(varbind) for varbind in varbinds],
         }
 
@@ -702,75 +891,70 @@ class RuntimeService:
         port: int = 162,
         communities: Sequence[str] | None = None,
     ) -> dict[str, Any]:
-        bundle, active_bundle = self._load_active_bundle()
+        async with self._listener_lifecycle_lock:
+            bundle, active_bundle = self._load_active_bundle()
 
-        normalized_communities = self._normalize_communities(communities)
+            normalized_communities = self._normalize_communities(communities)
 
-        # Bind the new listener socket first so a failed bind does not tear
-        # down a running receiver; the existing listener is only swapped out
-        # once the new socket is open.
-        listener: V2cNotificationListener | None = None
-        try:
-            listener = V2cNotificationListener(
-                host=host,
-                port=port,
-                communities=normalized_communities,
-                bundle=bundle,
-            )
+            # Bind the new listener socket first so a failed bind does not tear
+            # down a running receiver; the existing listener is only swapped out
+            # once the new socket is open.
+            listener: Any = None
             try:
-                await listener.open()
-            except (OSError, ProtocolError, RuntimeError, TransportError, ValueError):
-                # The only expected conflict is a listener already bound to
-                # this exact address (restart-in-place). Free it and retry once.
-                if not await self._same_listener_address(host=host, port=port):
-                    raise
-                await self._shutdown_listener(clear_error=False)
-                await listener.open()
-        except (
-            BundleValidationError,
-            OSError,
-            ProtocolError,
-            RuntimeError,
-            TransportError,
-            UnknownSymbolError,
-            ValueError,
-        ) as exc:
-            if listener is not None and hasattr(listener, "close"):
+                listener_cls = _get_v2c_listener_class()
+                listener = listener_cls(
+                    host=host,
+                    port=port,
+                    communities=normalized_communities,
+                    bundle=bundle,
+                )
                 try:
-                    await listener.close()
-                except (OSError, TransportError):
-                    pass
-            raise RuntimeServiceError(str(exc)) from exc
+                    await listener.open()
+                except (OSError, TsnmpError, RuntimeError, ValueError):
+                    # The only expected conflict is a listener already bound to
+                    # this exact address (restart-in-place). Free it and retry once.
+                    if not await self._same_listener_address(host=host, port=port):
+                        raise
+                    await self._shutdown_listener(clear_error=False)
+                    await listener.open()
+            except (TsnmpError, OSError, RuntimeError, ValueError) as exc:
+                if listener is not None and hasattr(listener, "close"):
+                    try:
+                        await listener.close()
+                    except (OSError, TsnmpError):
+                        pass
+                raise RuntimeServiceError(str(exc)) from exc
 
-        await self._shutdown_listener(clear_error=False)
-        task = asyncio.create_task(
-            self._run_listener(listener),
-            name="trishul-runtime-listener",
-        )
-        async with self._lock:
-            self._listener = listener
-            self._listener_task = task
-            self._listener_binding = RuntimeBinding(
-                host=host,
-                port=port,
-                communities=normalized_communities,
-                bundle_set_id=active_bundle["id"] if active_bundle is not None else None,
+            await self._shutdown_listener(clear_error=False)
+            task = asyncio.create_task(
+                self._run_listener(listener),
+                name="trishul-runtime-listener",
             )
-            self._listener_last_error = None
+            async with self._lock:
+                self._listener = listener
+                self._listener_task = task
+                self._listener_binding = RuntimeBinding(
+                    host=host,
+                    port=port,
+                    communities=normalized_communities,
+                    bundle_set_id=active_bundle["id"] if active_bundle is not None else None,
+                )
+                self._listener_last_error = None
 
-        state = await self.get_state()
-        return {
-            "active_bundle": state["active_bundle"],
-            "listener": state["notifications"]["listener"],
-        }
+            state = await self.get_state()
+            return {
+                "active_bundle": state["active_bundle"],
+                "listener": state["notifications"]["listener"],
+            }
 
     async def stop_listener(self) -> dict[str, Any]:
-        await self._shutdown_listener()
-        state = await self.get_state()
-        return {
-            "active_bundle": state["active_bundle"],
-            "listener": state["notifications"]["listener"],
-        }
+        async with self._listener_lifecycle_lock:
+            await self._shutdown_listener()
+            state = await self.get_state()
+            return {
+                "active_bundle": state["active_bundle"],
+                "listener": state["notifications"]["listener"],
+            }
 
     async def send_trap(
         self,
@@ -789,7 +973,8 @@ class RuntimeService:
         parsed_varbinds = self._parse_runtime_objects(varbinds, bundle=bundle)
 
         try:
-            async with V2cNotifier(
+            notifier_cls = _get_v2c_notifier_class()
+            async with notifier_cls(
                 host=host,
                 port=port,
                 community=community,
@@ -802,15 +987,7 @@ class RuntimeService:
                     varbinds=self._runtime_object_inputs(parsed_varbinds),
                     uptime=uptime,
                 )
-        except (
-            BundleValidationError,
-            OSError,
-            ProtocolError,
-            RuntimeError,
-            TransportError,
-            UnknownSymbolError,
-            ValueError,
-        ) as exc:
+        except (TsnmpError, OSError, RuntimeError, ValueError) as exc:
             raise RuntimeServiceError(str(exc)) from exc
 
         event = await self._record_sent_event(
@@ -862,7 +1039,8 @@ class RuntimeService:
         parsed_varbinds = self._parse_runtime_objects(varbinds, bundle=bundle)
 
         try:
-            async with V2cNotifier(
+            notifier_cls = _get_v2c_notifier_class()
+            async with notifier_cls(
                 host=host,
                 port=port,
                 community=community,
@@ -875,15 +1053,7 @@ class RuntimeService:
                     varbinds=self._runtime_object_inputs(parsed_varbinds),
                     uptime=uptime,
                 )
-        except (
-            BundleValidationError,
-            OSError,
-            ProtocolError,
-            RuntimeError,
-            TransportError,
-            UnknownSymbolError,
-            ValueError,
-        ) as exc:
+        except (TsnmpError, OSError, RuntimeError, ValueError) as exc:
             raise RuntimeServiceError(str(exc)) from exc
 
         event = await self._record_sent_event(
@@ -1033,6 +1203,26 @@ class RuntimeService:
         result["replayed_from_direction"] = event_payload.get("direction")
         return result
 
+    def clear_recent_events(self, *, direction: str | None = None) -> None:
+        if direction is None:
+            self._recent_events.clear()
+            return
+        kept = [
+            item for item in self._recent_events
+            if item.get("direction") != direction
+        ]
+        self._recent_events.clear()
+        self._recent_events.extend(kept)
+
+    def remove_recent_event(self, event_id: int) -> None:
+        target_id = int(event_id)
+        kept = [
+            item for item in self._recent_events
+            if item.get("event_id") != target_id and item.get("id") != target_id
+        ]
+        self._recent_events.clear()
+        self._recent_events.extend(kept)
+
     async def list_notification_events(self, *, limit: int = 50) -> dict[str, Any]:
         if limit < 1:
             raise RuntimeServiceError("limit must be at least 1")
@@ -1088,12 +1278,13 @@ class RuntimeService:
 
         source_address = None if source_host is None else (source_host, source_port)
         try:
-            event = decode_notification(
+            decode_fn = _get_decode_notification()
+            event = decode_fn(
                 data,
                 bundle=bundle,
                 source_address=source_address,
             )
-        except (BundleValidationError, ProtocolError, RuntimeError, UnknownSymbolError, ValueError) as exc:
+        except (TsnmpError, RuntimeError, ValueError) as exc:
             raise RuntimeServiceError(str(exc)) from exc
 
         serialized_event = self._serialize_event(
@@ -1113,7 +1304,7 @@ class RuntimeService:
             "event": decorated_event,
         }
 
-    async def _run_responder(self, responder: V2cResponder) -> None:
+    async def _run_responder(self, responder: Any) -> None:
         try:
             await responder.serve_forever()
         except asyncio.CancelledError:
@@ -1123,13 +1314,18 @@ class RuntimeService:
                 if self._responder is responder:
                     self._responder_last_error = str(exc)
         finally:
+            if hasattr(responder, "close"):
+                try:
+                    await responder.close()
+                except Exception:
+                    pass
             async with self._lock:
                 if self._responder is responder:
                     self._responder = None
                     self._responder_task = None
                     self._responder_source = None
 
-    async def _run_listener(self, listener: V2cNotificationListener) -> None:
+    async def _run_listener(self, listener: Any) -> None:
         try:
             async for event in listener:
                 event_payload = self._serialize_event(
@@ -1179,6 +1375,11 @@ class RuntimeService:
                     self._listener_last_error = str(exc)
             self._emit_runtime_log(f"Trap listener error: {exc}", level="ERROR")
         finally:
+            if hasattr(listener, "close"):
+                try:
+                    await listener.close()
+                except Exception:
+                    pass
             async with self._lock:
                 if self._listener is listener:
                     self._listener = None
@@ -1197,12 +1398,14 @@ class RuntimeService:
         if responder is not None:
             try:
                 await responder.close()
-            except (OSError, TransportError):
+            except (OSError, TsnmpError):
                 pass
         if task is not None:
+            if not task.done():
+                task.cancel()
             try:
-                await task
-            except asyncio.CancelledError:
+                await asyncio.wait_for(task, timeout=_SHUTDOWN_TASK_TIMEOUT_SECONDS)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
                 pass
 
     async def _shutdown_listener(self, *, clear_error: bool = True) -> None:
@@ -1217,12 +1420,14 @@ class RuntimeService:
         if listener is not None:
             try:
                 await listener.close()
-            except (OSError, TransportError):
+            except (OSError, TsnmpError):
                 pass
         if task is not None:
+            if not task.done():
+                task.cancel()
             try:
-                await task
-            except asyncio.CancelledError:
+                await asyncio.wait_for(task, timeout=_SHUTDOWN_TASK_TIMEOUT_SECONDS)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
                 pass
 
     async def _current_responder_objects(self) -> list[RuntimeObjectSpec]:
@@ -1259,21 +1464,37 @@ class RuntimeService:
         if bundle_record is None:
             return None, None
 
+        identity = {
+            "id": bundle_record.id,
+            "bundle_key": bundle_record.bundle_key,
+            "label": bundle_record.label,
+            "status": bundle_record.status,
+            "storage_path": bundle_record.storage_path,
+        }
+
+        cached_bundle, cached_id = bundle_state.get_bundle_with_id()
+        if cached_bundle is not None:
+            cached_source = getattr(cached_bundle, "source", None)
+            source_matches = (
+                cached_source is not None
+                and str(cached_source) == str(bundle_record.storage_path)
+            )
+            id_matches = (
+                cached_id is not None
+                and cached_id == bundle_record.id
+                and (cached_source is None or source_matches)
+            )
+            if id_matches or (cached_id is None and source_matches):
+                return cached_bundle, identity
+
         try:
-            bundle = load_bundle(Path(bundle_record.storage_path))
-        except BundleValidationError as exc:
+            loader = _get_load_bundle()
+            bundle = loader(Path(bundle_record.storage_path), lazy=True)
+        except (TsnmpError, OSError) as exc:
             raise RuntimeServiceError(str(exc)) from exc
 
-        return (
-            bundle,
-            {
-                "id": bundle_record.id,
-                "bundle_key": bundle_record.bundle_key,
-                "label": bundle_record.label,
-                "status": bundle_record.status,
-                "storage_path": bundle_record.storage_path,
-            },
-        )
+        bundle_state.set_bundle(bundle, bundle_set_id=bundle_record.id)
+        return bundle, identity
 
     async def _run_manager_response(
         self,
@@ -1291,36 +1512,61 @@ class RuntimeService:
         normalized_targets = [self._require_target(target, field_name="targets") for target in targets]
         bundle, active_bundle = self._load_active_bundle()
 
+        if operation not in {"get", "get-next", "get-bulk"}:
+            raise RuntimeServiceError(f"Unsupported manager operation: {operation}")
+
         try:
-            async with V2cManager(
-                host=host,
-                port=port,
-                community=community,
-                timeout=timeout,
-                retries=retries,
-                bundle=bundle,
-            ) as manager:
+            if V2cManager is not None:
+                async with V2cManager(
+                    host=host,
+                    port=port,
+                    community=community,
+                    timeout=timeout,
+                    retries=retries,
+                    bundle=bundle,
+                ) as manager:
+                    if operation == "get":
+                        response = await manager.get(*normalized_targets)
+                    elif operation == "get-next":
+                        response = await manager.get_next(*normalized_targets)
+                    else:
+                        response = await manager.get_bulk(
+                            *normalized_targets,
+                            non_repeaters=non_repeaters,
+                            max_repetitions=max_repetitions,
+                        )
+            else:
+                pool = await self._get_client_pool(bundle=bundle)
                 if operation == "get":
-                    response = await manager.get(*normalized_targets)
+                    response = await pool.get(
+                        host,
+                        *normalized_targets,
+                        port=port,
+                        community=community,
+                        timeout=timeout,
+                        retries=retries,
+                    )
                 elif operation == "get-next":
-                    response = await manager.get_next(*normalized_targets)
-                elif operation == "get-bulk":
-                    response = await manager.get_bulk(
+                    response = await pool.get_next(
+                        host,
+                        *normalized_targets,
+                        port=port,
+                        community=community,
+                        timeout=timeout,
+                        retries=retries,
+                    )
+                else:
+                    response = await pool.get_bulk(
+                        host,
                         *normalized_targets,
                         non_repeaters=non_repeaters,
                         max_repetitions=max_repetitions,
+                        port=port,
+                        community=community,
+                        timeout=timeout,
+                        retries=retries,
                     )
-                else:
-                    raise RuntimeServiceError(f"Unsupported manager operation: {operation}")
-        except (
-            BundleValidationError,
-            OSError,
-            ProtocolError,
-            RuntimeError,
-            TransportError,
-            UnknownSymbolError,
-            ValueError,
-        ) as exc:
+        except (TsnmpError, OSError, RuntimeError, ValueError) as exc:
             raise RuntimeServiceError(str(exc)) from exc
 
         return {
@@ -1409,6 +1655,8 @@ class RuntimeService:
         *,
         bundle: MibBundle | None,
     ) -> list[RuntimeRuleSpec]:
+        from trishul_snmp import CounterRule, RandomNumericRule, TimestampRule, UptimeRule
+
         parsed: list[RuntimeRuleSpec] = []
         for spec in specs:
             if not isinstance(spec, dict):
@@ -1753,6 +2001,21 @@ class RuntimeService:
 
         return serialized
 
+    def _resolve_v1_notification_oid(
+        self,
+        *,
+        enterprise: Sequence[int] | None,
+        generic_trap: int | None,
+        specific_trap: int | None,
+    ) -> tuple[int, ...] | None:
+        if generic_trap is None:
+            return None
+        if generic_trap in _SNMPV1_GENERIC_TRAP_OIDS:
+            return _SNMPV1_GENERIC_TRAP_OIDS[generic_trap]
+        if generic_trap == 6 and enterprise is not None and specific_trap is not None:
+            return tuple(enterprise) + (0, int(specific_trap))
+        return None
+
     def _serialize_event(
         self,
         event: NotificationEvent,
@@ -1761,7 +2024,22 @@ class RuntimeService:
         received_at: str | None = None,
     ) -> dict[str, Any]:
         timestamp = received_at or datetime.now(timezone.utc).isoformat()
-        return {
+        enterprise = getattr(event, "enterprise", None)
+        agent_addr = getattr(event, "agent_addr", None)
+        generic_trap = getattr(event, "generic_trap", None)
+        specific_trap = getattr(event, "specific_trap", None)
+        v1_timestamp = getattr(event, "timestamp", None)
+
+        notification_oid = event.notification_oid
+        if notification_oid is None:
+            notification_oid = self._resolve_v1_notification_oid(
+                enterprise=enterprise,
+                generic_trap=generic_trap,
+                specific_trap=specific_trap,
+            )
+        uptime = event.uptime if event.uptime is not None else v1_timestamp
+
+        payload: dict[str, Any] = {
             "received_at": timestamp,
             "direction": direction,
             "request_id": event.request_id,
@@ -1770,10 +2048,10 @@ class RuntimeService:
             "is_inform": event.is_inform,
             "source_address": self._serialize_socket_address(event.source_address),
             "target_address": None,
-            "notification_oid": self._oid_to_str(event.notification_oid),
+            "notification_oid": self._oid_to_str(notification_oid),
             "notification_name": event.notification_name,
             "notification_description": event.notification_description,
-            "uptime": event.uptime,
+            "uptime": uptime,
             "varbinds": [self._serialize_varbind(varbind) for varbind in event.varbinds],
             "member_bindings": [
                 {
@@ -1785,6 +2063,16 @@ class RuntimeService:
                 for binding in event.member_bindings
             ],
         }
+        if any(
+            field is not None
+            for field in (enterprise, agent_addr, generic_trap, specific_trap, v1_timestamp)
+        ):
+            payload["enterprise"] = self._oid_to_str(enterprise)
+            payload["agent_addr"] = agent_addr
+            payload["generic_trap"] = generic_trap
+            payload["specific_trap"] = specific_trap
+            payload["timestamp"] = v1_timestamp
+        return payload
 
     def _build_simulator_activity_entry(self, request: SnmpMessage, response: SnmpMessage) -> dict[str, Any]:
         request_varbinds = tuple(request.pdu.varbinds)
@@ -1918,6 +2206,8 @@ class RuntimeService:
                 if node is not None:
                     notification_description = node.description
                     declared_members = tuple(node.members or ())
+
+            from trishul_snmp.mib.render import enrich_varbinds
 
             enriched_varbinds = enrich_varbinds(bundle, runtime_varbinds)
         else:
@@ -2137,7 +2427,7 @@ class RuntimeService:
                     raise RuntimeServiceError("Symbolic object identifiers require an active bundle")
                 try:
                     return bundle.resolve(stripped)
-                except UnknownSymbolError as exc:
+                except TsnmpError as exc:
                     raise RuntimeServiceError(str(exc)) from exc
             return self._parse_numeric_oid(stripped)
 
