@@ -485,3 +485,44 @@ def test_oid_tree_has_children_flags_are_precise_after_single_pass_scan(isolated
     assert children["ifNumber"]["has_children"] is False
     # Descendants include the direct children themselves.
     assert tree["total_descendants"] >= len(tree["children"])
+
+
+def test_oid_tree_numeric_sort_depth_traversal_and_oid_substring_search(isolated_db):
+    from app.services import browser_service
+
+    bundle = _activate_browser_bundle(isolated_db)
+
+    # ifEntry (1.3.6.1.2.1.2.2.1) has columns .1 .. .22 — numeric sort puts .2 before .10.
+    entry_tree = browser_service.get_oid_tree(
+        root_oid="1.3.6.1.2.1.2.2.1",
+        depth=1,
+        module=None,
+        type_filter=None,
+        bundle=bundle,
+    )
+    oid_tuples = [child["oid_tuple"] for child in entry_tree["children"]]
+    assert len(oid_tuples) >= 10
+    assert oid_tuples == sorted(oid_tuples)
+
+    # depth=2 populates nested children under ifTable -> ifEntry.
+    deep_tree = browser_service.get_oid_tree(
+        root_oid="1.3.6.1.2.1.2",
+        depth=2,
+        module=None,
+        type_filter=None,
+        bundle=bundle,
+    )
+    if_table = next(child for child in deep_tree["children"] if child["name"] == "ifTable")
+    assert "children" in if_table
+    assert any(grandchild["name"] == "ifEntry" for grandchild in if_table["children"])
+
+    # OID substring matching in search_bundle finds ifDescr (1.3.6.1.2.1.2.2.1.2).
+    oid_hits = browser_service.search_bundle(
+        query="1.3.6.1.2.1.2.2.1.2",
+        module=None,
+        type_filter=None,
+        limit=10,
+        bundle=bundle,
+    )
+    assert oid_hits["count"] >= 1
+    assert oid_hits["results"][0]["name"] == "ifDescr"
