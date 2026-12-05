@@ -147,3 +147,14 @@ def test_simulator_routes_require_auth_and_translate_service_errors(isolated_db,
         )
     assert excinfo.value.status_code == 400
     assert excinfo.value.detail == "start failed"
+
+
+def test_simulator_logs_route_declares_bounded_limit_query():
+    import inspect
+    from app.api.routes import simulator as simulator_module
+
+    param = inspect.signature(simulator_module.get_simulator_logs).parameters["limit"]
+    assert param.default.default == 200
+    metadata = getattr(param.default, "metadata", ())
+    assert any(getattr(m, "ge", None) == 1 for m in metadata)
+    assert any(getattr(m, "le", None) == 200 for m in metadata)
