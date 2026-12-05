@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
+import threading
 from datetime import datetime, timezone
 from typing import Any
 
@@ -19,6 +21,9 @@ from app.services.realtime import broadcast_stats, broadcast_status
 
 class SimulatorError(RuntimeError):
     pass
+
+
+_CUSTOM_DATA_LOCK = threading.Lock()
 
 
 def _log(message: str, settings: Settings, *, level: str = "INFO") -> None:
@@ -200,10 +205,17 @@ def load_custom_data(settings: Settings) -> tuple[dict[str, Any], str | None]:
     operator instead of being silently treated as an empty override set.
     """
     path = settings.config_dir / "custom_data.json"
-    if not path.exists():
-        return {}, None
+    with _CUSTOM_DATA_LOCK:
+        if not path.exists():
+            return {}, None
+        try:
+            raw_text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            warning = f"Could not read {path.name}: {exc}"
+            _log(f"Simulator custom data warning: {warning}", settings, level="WARNING")
+            return {}, warning
     try:
-        payload = json.loads(path.read_text())
+        payload = json.loads(raw_text)
     except OSError as exc:
         warning = f"Could not read {path.name}: {exc}"
         _log(f"Simulator custom data warning: {warning}", settings, level="WARNING")
@@ -488,7 +500,7 @@ async def start(
     state.set_value(_SIMULATOR_PORT_KEY, int(port))
     state.set_value(_SIMULATOR_COMMUNITY_KEY, str(community))
     state.set_value(_SIMULATOR_STARTED_AT_KEY, datetime.now(timezone.utc).isoformat())
-    _log(f"Simulator started on UDP {port} community={community} objects={len(objects)} source={source}", settings)
+    _log(f"Simulator started on UDP {port} community={'***' if community else '(none)'} objects={len(objects)} source={source}", settings)
     await broadcast_status(settings=settings)
     await broadcast_stats(settings=settings)
     payload: dict[str, Any] = {
@@ -554,8 +566,27 @@ async def save_custom_data(
         _log(f"Failed to apply custom simulator data: {exc}", settings, level="ERROR")
         raise SimulatorError(str(exc)) from exc
     path = settings.config_dir / "custom_data.json"
+    serialized = json.dumps(payload, indent=2, sort_keys=True) + "\n"
     try:
-        path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        with _CUSTOM_DATA_LOCK:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=".custom_data.",
+                suffix=".tmp",
+                dir=str(path.parent),
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(serialized)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(tmp_name, path)
+            except BaseException:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
     except OSError as exc:
         raise SimulatorError(f"Failed to persist custom data: {exc}") from exc
     n = len(payload)
