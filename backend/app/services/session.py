@@ -287,7 +287,8 @@ class SessionService:
         now = datetime.now(timezone.utc)
         last_seen_at = self._normalize_dt(auth_session.last_seen_at)
         elapsed = (now - last_seen_at).total_seconds()
-        if elapsed > self._effective_session_timeout():
+        effective_timeout = self._effective_session_timeout()
+        if elapsed > effective_timeout:
             session.delete(auth_session)
             session.commit()
             raise SessionServiceError(
@@ -295,7 +296,8 @@ class SessionService:
                 status_code=401,
             )
 
-        if touch and elapsed >= _LAST_SEEN_TOUCH_INTERVAL_SECONDS:
+        touch_interval = min(_LAST_SEEN_TOUCH_INTERVAL_SECONDS, max(1.0, effective_timeout / 4.0))
+        if touch and elapsed >= touch_interval:
             auth_session.last_seen_at = now
             session.commit()
 

@@ -168,3 +168,45 @@ def test_session_touch_throttling_expiry_pruning_and_rate_limiting(isolated_db, 
     with pytest.raises(SessionServiceError) as excinfo:
         service.login(username="admin", password="admin123", client_ip="203.0.113.5")
     assert excinfo.value.status_code == 429
+
+
+def test_session_touch_interval_scales_with_short_60s_timeout(isolated_db):
+    session_factory = isolated_db["session_factory"]
+    service = SessionService()
+    service.app_settings.update_settings({"session_timeout_seconds": 60})
+
+    token = service.login(username="admin", password="admin123", client_ip="10.0.0.2")["token"]
+
+    # Within the scaled 15s touch interval (60 / 4 = 15s), last_seen_at is not rewritten.
+    recent_touch = datetime.now(timezone.utc) - timedelta(seconds=5)
+    with session_factory() as session:
+        row = session.get(AuthSession, token)
+        row.last_seen_at = recent_touch
+        session.commit()
+
+    assert service.check(token=token)["user"] == "admin"
+    with session_factory() as session:
+        assert session.get(AuthSession, token).last_seen_at.replace(tzinfo=timezone.utc) == recent_touch
+
+    # Past 15s (e.g., 20s elapsed), check refreshes last_seen_at so a 60s session stays alive.
+    active_touch = datetime.now(timezone.utc) - timedelta(seconds=20)
+    with session_factory() as session:
+        row = session.get(AuthSession, token)
+        row.last_seen_at = active_touch
+        session.commit()
+
+    assert service.check(token=token)["user"] == "admin"
+    with session_factory() as session:
+        refreshed = session.get(AuthSession, token).last_seen_at.replace(tzinfo=timezone.utc)
+    assert refreshed > active_touch
+
+    # Past 60s without activity, the session expires.
+    expired_touch = datetime.now(timezone.utc) - timedelta(seconds=65)
+    with session_factory() as session:
+        row = session.get(AuthSession, token)
+        row.last_seen_at = expired_touch
+        session.commit()
+
+    with pytest.raises(SessionServiceError) as excinfo:
+        service.check(token=token)
+    assert excinfo.value.status_code == 401
