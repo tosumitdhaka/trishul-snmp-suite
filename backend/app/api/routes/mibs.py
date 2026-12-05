@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -17,14 +18,22 @@ from app.services.state_store import get_state_store
 
 router = APIRouter()
 
-# Per-file cap for uploaded MIB sources. MIB files are small text documents;
-# anything past this is almost certainly a misdirected upload, so refuse it
-# instead of buffering it in memory.
+# Per-file and batch caps for uploaded MIB sources. MIB files are small text
+# documents; anything past these caps is refused instead of buffering unbounded
+# payloads in memory.
 MAX_UPLOAD_FILE_BYTES = 8 * 1024 * 1024
+MAX_UPLOAD_FILE_COUNT = 200
+MAX_UPLOAD_TOTAL_BYTES = 32 * 1024 * 1024
 
 
 async def _read_upload_files(files: list[UploadFile]) -> list[tuple[str, bytes]]:
+    if len(files) > MAX_UPLOAD_FILE_COUNT:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Upload batch exceeds the {MAX_UPLOAD_FILE_COUNT} file limit.",
+        )
     uploaded: list[tuple[str, bytes]] = []
+    total_bytes = 0
     for upload in files:
         data = await upload.read(MAX_UPLOAD_FILE_BYTES + 1)
         if len(data) > MAX_UPLOAD_FILE_BYTES:
@@ -33,6 +42,15 @@ async def _read_upload_files(files: list[UploadFile]) -> list[tuple[str, bytes]]
                 detail=(
                     f"Uploaded file '{upload.filename or 'unnamed'}' exceeds the "
                     f"{MAX_UPLOAD_FILE_BYTES // (1024 * 1024)} MiB per-file size limit."
+                ),
+            )
+        total_bytes += len(data)
+        if total_bytes > MAX_UPLOAD_TOTAL_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    f"Upload batch exceeds the "
+                    f"{MAX_UPLOAD_TOTAL_BYTES // (1024 * 1024)} MiB total size limit."
                 ),
             )
         uploaded.append((upload.filename or "", data))
@@ -168,9 +186,13 @@ async def validate_batch(
     uploaded = await _read_upload_files(files)
     settings, state, bundle_service = _ctx()
     try:
-        return mibs_service.validate_upload_batch(
-            uploaded, source_group=source_group,
-            settings=settings, state=state, bundle_service=bundle_service,
+        return await asyncio.to_thread(
+            mibs_service.validate_upload_batch,
+            uploaded,
+            source_group=source_group,
+            settings=settings,
+            state=state,
+            bundle_service=bundle_service,
         )
     except MibsError as exc:
         _mibs_http(exc)
@@ -197,9 +219,15 @@ async def upload_mibs(
         parsed_targets = [str(i).strip() for i in raw if str(i).strip()]
     settings, state, bundle_service = _ctx()
     try:
-        result = mibs_service.upload(
-            uploaded, compile_mode=compile_mode, compile_targets=parsed_targets,
-            source_group=source_group, settings=settings, state=state, bundle_service=bundle_service,
+        result = await asyncio.to_thread(
+            mibs_service.upload,
+            uploaded,
+            compile_mode=compile_mode,
+            compile_targets=parsed_targets,
+            source_group=source_group,
+            settings=settings,
+            state=state,
+            bundle_service=bundle_service,
         )
     except MibsError as exc:
         _mibs_http(exc)
@@ -265,7 +293,12 @@ async def reload_mibs(
     _require_auth(x_auth_token)
     settings, state, bundle_service = _ctx()
     try:
-        result = mibs_service.reload(settings=settings, state=state, bundle_service=bundle_service)
+        result = await asyncio.to_thread(
+            mibs_service.reload,
+            settings=settings,
+            state=state,
+            bundle_service=bundle_service,
+        )
     except MibsError as exc:
         _mibs_http(exc)
     await broadcast_mibs(settings=settings)
@@ -280,11 +313,17 @@ async def fetch_dependencies(
 ) -> dict[str, Any]:
     _require_auth(x_auth_token)
     settings, state, bundle_service = _ctx()
-    result = mibs_service.fetch_dependencies(
-        body.dependencies,
-        reload_after_fetch=body.reload_after_fetch,
-        settings=settings, state=state, bundle_service=bundle_service,
-    )
+    try:
+        result = await asyncio.to_thread(
+            mibs_service.fetch_dependencies,
+            body.dependencies,
+            reload_after_fetch=body.reload_after_fetch,
+            settings=settings,
+            state=state,
+            bundle_service=bundle_service,
+        )
+    except MibsError as exc:
+        _mibs_http(exc)
     await broadcast_mibs(settings=settings)
     await broadcast_stats(settings=settings)
     return result
@@ -298,7 +337,13 @@ async def delete_mib_file(
     _require_auth(x_auth_token)
     settings, state, bundle_service = _ctx()
     try:
-        result = mibs_service.delete_mib(path, settings=settings, state=state, bundle_service=bundle_service)
+        result = await asyncio.to_thread(
+            mibs_service.delete_mib,
+            path,
+            settings=settings,
+            state=state,
+            bundle_service=bundle_service,
+        )
     except MibsError as exc:
         _mibs_http(exc)
     await broadcast_mibs(settings=settings)
@@ -314,7 +359,13 @@ async def delete_mib_batch(
     _require_auth(x_auth_token)
     settings, state, bundle_service = _ctx()
     try:
-        result = mibs_service.delete_mibs(body.paths, settings=settings, state=state, bundle_service=bundle_service)
+        result = await asyncio.to_thread(
+            mibs_service.delete_mibs,
+            body.paths,
+            settings=settings,
+            state=state,
+            bundle_service=bundle_service,
+        )
     except MibsError as exc:
         _mibs_http(exc)
     await broadcast_mibs(settings=settings)
@@ -330,7 +381,13 @@ async def delete_mib(
     _require_auth(x_auth_token)
     settings, state, bundle_service = _ctx()
     try:
-        result = mibs_service.delete_mib(filename, settings=settings, state=state, bundle_service=bundle_service)
+        result = await asyncio.to_thread(
+            mibs_service.delete_mib,
+            filename,
+            settings=settings,
+            state=state,
+            bundle_service=bundle_service,
+        )
     except MibsError as exc:
         _mibs_http(exc)
     await broadcast_mibs(settings=settings)
