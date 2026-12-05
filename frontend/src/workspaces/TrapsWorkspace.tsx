@@ -37,6 +37,7 @@ import {
   validateVarbindInput,
 } from '../lib/workbench';
 import { useWorkbench } from '../context/WorkbenchContext';
+import { useRecentTraps, useTrapStatus } from '../context/telemetryStore';
 import { EmptyPane, SecretInput, SlideDrawer, StatusLabel } from '../components/UiPrimitives';
 import { MibObjectPickerDrawer } from '../components/MibObjectPickerDrawer';
 import type {
@@ -75,14 +76,22 @@ function varbindSignature(list: ComposerVarbind[]): string {
   return list.map((v) => `${v.oid.trim()}|${v.type}|${v.value.trim()}`).join(';;');
 }
 
+let varbindIdSeq = 0;
+
+function nextVarbindId(prefix = 'vb'): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  varbindIdSeq += 1;
+  return `${prefix}-${varbindIdSeq}`;
+}
+
 const DEFAULT_VARBINDS = (): ComposerVarbind[] => [
-  { id: `vb-uptime-${Date.now()}`, oid: 'SNMPv2-MIB::sysUpTime.0', type: 'TimeTicks', value: '12345' },
+  { id: nextVarbindId('vb-uptime'), oid: 'SNMPv2-MIB::sysUpTime.0', type: 'TimeTicks', value: '12345' },
 ];
 
 export const TrapsWorkspace: React.FC = () => {
   const {
-    trapStatus,
-    recentTraps,
     setRecentTraps,
     trapsPaused,
     setTrapsPaused,
@@ -92,15 +101,19 @@ export const TrapsWorkspace: React.FC = () => {
     notify,
     confirm,
   } = useWorkbench();
+  const trapStatus = useTrapStatus();
+  const recentTraps = useRecentTraps();
 
   // Receiver state
   const [rxPort, setRxPort] = useState(trapStatus?.port || 1162);
   const [rxComm, setRxComm] = useState(trapStatus?.community || 'public');
   const [rxResolve, setRxResolve] = useState(trapStatus?.resolve_mibs ?? true);
   const [rxBusy, setRxBusy] = useState(false);
+  const rxConfigDirtyRef = useRef(false);
 
   // Composer state
   const [trapCatalog, setTrapCatalog] = useState<TrapCatalogItem[]>([]);
+  const [catalogLoaded, setCatalogLoaded] = useState(false);
   const [catalogFilter, setCatalogFilter] = useState('');
   const [targetIp, setTargetIp] = useState('127.0.0.1');
   const [targetPort, setTargetPort] = useState(1162);
@@ -146,12 +159,13 @@ export const TrapsWorkspace: React.FC = () => {
   const [decoding, setDecoding] = useState(false);
 
   useEffect(() => {
-    if (trapStatus) {
+    if (!trapStatus) return;
+    if (trapStatus.running || !rxConfigDirtyRef.current) {
       setRxPort(trapStatus.port || 1162);
       setRxComm(trapStatus.community || 'public');
-      setRxResolve(trapStatus.resolve_mibs);
     }
-  }, [trapStatus]);
+    setRxResolve(trapStatus.resolve_mibs);
+  }, [trapStatus?.port, trapStatus?.community, trapStatus?.resolve_mibs, trapStatus?.running]);
 
   useEffect(() => {
     let active = true;
@@ -161,6 +175,8 @@ export const TrapsWorkspace: React.FC = () => {
         if (active) setTrapCatalog(res.traps || []);
       } catch {
         // ignore
+      } finally {
+        if (active) setCatalogLoaded(true);
       }
     })();
     return () => {
@@ -216,15 +232,15 @@ export const TrapsWorkspace: React.FC = () => {
     setSelectedTrapKey(item.full_name);
     setTrapOid(item.oid);
     const nextVbs: ComposerVarbind[] = [
-      { id: `vb-uptime-${Date.now()}`, oid: 'SNMPv2-MIB::sysUpTime.0', type: 'TimeTicks', value: '12345' },
-      ...item.objects.map((obj, i) => {
+      { id: nextVarbindId('vb-uptime'), oid: 'SNMPv2-MIB::sysUpTime.0', type: 'TimeTicks', value: '12345' },
+      ...item.objects.map((obj) => {
         const enums = normalizeEnums(obj.enum_values);
         const inferred = inferSnmpVarbindType(obj);
         const inputType = SNMP_TYPES.includes(inferred) ? inferred : 'String';
         const defaultVal = defaultValueForVarbind(inputType, enums, obj.constraint);
         const oidStr = obj.full_name || obj.oid;
         return {
-          id: `vb-${Date.now()}-${i}`,
+          id: nextVarbindId(),
           oid: oidStr,
           type: inputType,
           value: defaultVal,
@@ -261,6 +277,7 @@ export const TrapsWorkspace: React.FC = () => {
   // Consume cross-workspace handoff (from MIB Browser / MIB Manager / Cmd+K)
   useEffect(() => {
     if (!handoff?.trapOid && !handoff?.trapFullName) return;
+    if (!catalogLoaded) return;
     const match = trapCatalog.find(
       (t) =>
         (handoff.trapFullName && t.full_name === handoff.trapFullName) ||
@@ -272,7 +289,7 @@ export const TrapsWorkspace: React.FC = () => {
       setTrapOid(handoff.trapOid);
     }
     clearHandoff();
-  }, [handoff, trapCatalog, clearHandoff, applyCatalogTrap]);
+  }, [handoff, catalogLoaded, trapCatalog, clearHandoff, applyCatalogTrap]);
 
   // Apply selected MIB object from picker drawer (either append new row or fill target row)
   const handlePickMibObject = (obj: MibObjectSearchItem) => {
@@ -303,7 +320,7 @@ export const TrapsWorkspace: React.FC = () => {
       setVarbinds((prev) => [
         ...prev,
         {
-          id: `vb-${Date.now()}`,
+          id: nextVarbindId(),
           oid: oidStr,
           type: snmpType,
           value: defVal,
@@ -406,9 +423,11 @@ export const TrapsWorkspace: React.FC = () => {
     try {
       if (action === 'start') {
         await api.startTrapReceiver(rxPort, rxComm.trim() || 'public', rxResolve);
+        rxConfigDirtyRef.current = false;
         notify(`Trap receiver listening on UDP ${rxPort}.`, 'success');
       } else {
         await api.stopTrapReceiver();
+        rxConfigDirtyRef.current = false;
         notify('Trap receiver stopped.', 'info');
       }
       await refreshLiveState();
@@ -421,6 +440,7 @@ export const TrapsWorkspace: React.FC = () => {
   };
 
   const handleToggleResolveMibs = async (next: boolean) => {
+    const previousValue = rxResolve;
     setRxResolve(next);
     if (!trapStatus?.running) return;
     try {
@@ -428,6 +448,7 @@ export const TrapsWorkspace: React.FC = () => {
       await refreshLiveState();
       notify(`Trap MIB resolution ${next ? 'enabled' : 'disabled'}.`, 'info');
     } catch (err) {
+      setRxResolve(previousValue);
       notify(err instanceof Error ? err.message : 'Failed to update MIB resolution', 'error');
     }
   };
@@ -608,17 +629,43 @@ export const TrapsWorkspace: React.FC = () => {
 
   const activeTrapsSource = trapOffset === 0 ? recentTraps : pagedTraps;
 
+  const indexedTraps = useMemo(
+    () =>
+      activeTrapsSource.map((t) => {
+        const vbText = (t.varbinds || [])
+          .map((vb) =>
+            [
+              vb.name || '',
+              vb.oid || '',
+              vb.numeric_oid || '',
+              vb.type || '',
+              vb.display_value ?? '',
+              vb.value ?? '',
+              vb.enum_label || '',
+              vb.units || '',
+            ].join(' ')
+          )
+          .join(' ');
+        const searchText = [
+          t.trap_type || '',
+          t.trap_name || '',
+          t.trap_oid || '',
+          t.source || '',
+          t.source_ip || '',
+          vbText,
+        ]
+          .join(' ')
+          .toLowerCase();
+        return { trap: t, searchText };
+      }),
+    [activeTrapsSource]
+  );
+
   const filteredTraps = useMemo(() => {
     const q = search.trim().toLowerCase();
     const matched = !q
       ? activeTrapsSource
-      : activeTrapsSource.filter(
-          (t) =>
-            String(t.trap_type || t.trap_name || '').toLowerCase().includes(q) ||
-            String(t.trap_oid || '').toLowerCase().includes(q) ||
-            String(t.source || t.source_ip || '').toLowerCase().includes(q) ||
-            JSON.stringify(t.varbinds || []).toLowerCase().includes(q)
-        );
+      : indexedTraps.filter((item) => item.searchText.includes(q)).map((item) => item.trap);
     return [...matched].sort((a, b) => {
       if (sortCol === 'source') {
         const sa = String(a.source || `${a.source_ip || ''}:${a.source_port || ''}`);
@@ -629,7 +676,7 @@ export const TrapsWorkspace: React.FC = () => {
       const tb = Date.parse(b.timestamp || '') || 0;
       return sortDir === 'asc' ? ta - tb : tb - ta;
     });
-  }, [activeTrapsSource, search, sortCol, sortDir]);
+  }, [activeTrapsSource, indexedTraps, search, sortCol, sortDir]);
 
   const receiverMetrics = useMemo(() => {
     const counts = new Map<string, number>();
@@ -704,7 +751,10 @@ export const TrapsWorkspace: React.FC = () => {
               max={65535}
               disabled={rxRunning}
               value={rxPort}
-              onChange={(e) => setRxPort(Number(e.target.value))}
+              onChange={(e) => {
+                rxConfigDirtyRef.current = true;
+                setRxPort(Number(e.target.value));
+              }}
               className="w-20 h-8 px-2 rounded font-mono text-xs bg-[var(--tui-bg-canvas)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] disabled:opacity-60 focus-visible:border-[var(--tui-brand)]"
             />
             <label htmlFor="next-rx-comm" className="text-[var(--tui-ink-muted)]">
@@ -714,7 +764,10 @@ export const TrapsWorkspace: React.FC = () => {
               <SecretInput
                 id="next-rx-comm"
                 value={rxComm}
-                onChange={setRxComm}
+                onChange={(val) => {
+                  rxConfigDirtyRef.current = true;
+                  setRxComm(val);
+                }}
                 disabled={rxRunning}
                 toggleLabel="receiver community"
                 className="!bg-[var(--tui-bg-canvas)]"
@@ -980,7 +1033,7 @@ export const TrapsWorkspace: React.FC = () => {
                   onClick={() =>
                     setVarbinds((prev) => [
                       ...prev,
-                      { id: `vb-${Date.now()}`, oid: '', type: 'String', value: 'test' },
+                      { id: nextVarbindId(), oid: '', type: 'String', value: 'test' },
                     ])
                   }
                   className="h-6 px-2 rounded border border-[var(--tui-border-control)] bg-[var(--tui-bg-subtle)] hover:bg-[var(--tui-bg-hover)] text-[var(--tui-ink-primary)] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
@@ -1442,8 +1495,12 @@ export const TrapsWorkspace: React.FC = () => {
               <button
                 type="button"
                 onClick={async () => {
-                  await navigator.clipboard.writeText(JSON.stringify(inspectedTrap, null, 2));
-                  notify('Trap JSON copied.', 'success');
+                  try {
+                    await navigator.clipboard.writeText(JSON.stringify(inspectedTrap, null, 2));
+                    notify('Trap JSON copied.', 'success');
+                  } catch {
+                    notify('Unable to copy to clipboard.', 'error');
+                  }
                 }}
                 className="h-8 px-3 rounded-md border border-[var(--tui-border-control)] bg-[var(--tui-bg-surface)] text-[var(--tui-ink-primary)] hover:bg-[var(--tui-bg-hover)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
               >

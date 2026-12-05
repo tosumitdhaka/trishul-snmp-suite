@@ -1,4 +1,5 @@
 import { api } from './api';
+import { DEFAULT_SIMULATOR_PORT } from './workbench';
 import type {
   SimulatorActionResponse,
   SimulatorStatus,
@@ -16,7 +17,7 @@ export async function toggleSimulatorService(params: {
   refreshLiveState: () => Promise<void>;
 }): Promise<SimulatorActionResponse> {
   const { simulatorStatus, notify, refreshLiveState } = params;
-  const targetPort = params.port ?? simulatorStatus?.port ?? 1161;
+  const targetPort = params.port ?? simulatorStatus?.port ?? DEFAULT_SIMULATOR_PORT;
   const targetCommunity = params.community ?? simulatorStatus?.community ?? 'public';
 
   if (simulatorStatus?.running) {

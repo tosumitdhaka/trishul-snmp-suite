@@ -157,6 +157,20 @@ export const BrowserWorkspace: React.FC = () => {
   const [detail, setDetail] = useState<NodeDetailState | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [recompileBannerDismissed, setRecompileBannerDismissed] = useState(false);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const detailSeqRef = useRef(0);
+  const expandAbortRef = useRef<AbortController | null>(null);
+  const expandSeqRef = useRef(0);
+  const searchSeqRef = useRef(0);
+  const handoffBrowseOidRef = useRef(handoff?.browseOid);
+  handoffBrowseOidRef.current = handoff?.browseOid;
+
+  useEffect(() => {
+    return () => {
+      detailAbortRef.current?.abort();
+      expandAbortRef.current?.abort();
+    };
+  }, []);
 
   // Persist tree expansion & mode across workspace switches
   useEffect(() => {
@@ -191,12 +205,18 @@ export const BrowserWorkspace: React.FC = () => {
   const loadNodeDetail = useCallback(
     async (oidOrName: string, modName?: string) => {
       if (!oidOrName) return;
+      detailAbortRef.current?.abort();
+      const controller = new AbortController();
+      detailAbortRef.current = controller;
+      const seq = ++detailSeqRef.current;
+
       const initialKey = `${modName || ''}::${oidOrName}`;
       selectedKeyRef.current = initialKey;
       setSelectedKey(initialKey);
       setDetailLoading(true);
       try {
-        const res = await api.getBrowseNode(oidOrName, modName);
+        const res = await api.getBrowseNode(oidOrName, modName, controller.signal);
+        if (detailSeqRef.current !== seq) return;
         if (res.node) {
           setDetail({
             node: res.node,
@@ -209,12 +229,14 @@ export const BrowserWorkspace: React.FC = () => {
           return;
         }
       } catch (err) {
+        if ((err as Error)?.name === 'AbortError' || detailSeqRef.current !== seq) return;
         // If walking an instance OID (e.g. 1.3.6.1.2.1.1.1.0), retry with stripped instance suffix
         const trimmed = oidOrName.trim();
         if (/^\.?\d+(\.\d+){4,}$/.test(trimmed)) {
           const parentOid = trimmed.replace(/\.\d+$/, '');
           try {
-            const fallback = await api.getBrowseNode(parentOid, modName);
+            const fallback = await api.getBrowseNode(parentOid, modName, controller.signal);
+            if (detailSeqRef.current !== seq) return;
             if (fallback.node) {
               setDetail({
                 node: fallback.node,
@@ -226,13 +248,15 @@ export const BrowserWorkspace: React.FC = () => {
               setSelectedKey(resolvedKey);
               return;
             }
-          } catch {
+          } catch (fallbackErr) {
+            if ((fallbackErr as Error)?.name === 'AbortError' || detailSeqRef.current !== seq) return;
             // fall through to original error
           }
         }
         notify(err instanceof Error ? err.message : 'Failed to load MIB node', 'error');
       } finally {
-        setDetailLoading(false);
+        if (detailAbortRef.current === controller) detailAbortRef.current = null;
+        if (detailSeqRef.current === seq) setDetailLoading(false);
       }
     },
     [notify]
@@ -257,6 +281,11 @@ export const BrowserWorkspace: React.FC = () => {
   const expandOidSubtreeToDepth = useCallback(
     async (seeds: MibNodeRecord[], targetDepth: number) => {
       if (targetDepth <= 1 || seeds.length === 0) return;
+      expandAbortRef.current?.abort();
+      const controller = new AbortController();
+      expandAbortRef.current = controller;
+      const seq = ++expandSeqRef.current;
+
       setExpandingDepth(true);
       try {
         const accumulated: Record<string, MibNodeRecord[]> = {};
@@ -264,17 +293,19 @@ export const BrowserWorkspace: React.FC = () => {
         let budget = 60;
 
         for (let level = 1; level < targetDepth && frontier.length > 0 && budget > 0; level += 1) {
+          if (controller.signal.aborted || expandSeqRef.current !== seq) return;
           const batch = frontier.slice(0, budget);
           budget -= batch.length;
           const nextFrontier: MibNodeRecord[] = [];
           const responses = await Promise.all(
             batch.map(async (node) => {
               const res = await api
-                .getOidTree(node.oid, moduleFilter || undefined, typeFilter || undefined, 1)
+                .getOidTree(node.oid, moduleFilter || undefined, typeFilter || undefined, 1, controller.signal)
                 .catch(() => null);
               return { parentOid: node.oid, children: (res?.children || []).sort(compareOidNodes) };
             })
           );
+          if (controller.signal.aborted || expandSeqRef.current !== seq) return;
           for (const item of responses) {
             accumulated[item.parentOid] = item.children;
             for (const child of item.children) {
@@ -285,9 +316,12 @@ export const BrowserWorkspace: React.FC = () => {
           }
           frontier = nextFrontier;
         }
-        setExpandedOids((prev) => ({ ...prev, ...accumulated }));
+        if (expandSeqRef.current === seq) {
+          setExpandedOids((prev) => ({ ...prev, ...accumulated }));
+        }
       } finally {
-        setExpandingDepth(false);
+        if (expandAbortRef.current === controller) expandAbortRef.current = null;
+        if (expandSeqRef.current === seq) setExpandingDepth(false);
       }
     },
     [moduleFilter, typeFilter]
@@ -300,7 +334,7 @@ export const BrowserWorkspace: React.FC = () => {
         const res = await api.getModuleTree(moduleFilter || undefined, typeFilter || undefined);
         const groups = res.modules || [];
         setModuleGroups(groups);
-        if (groups.length > 0 && !selectedKeyRef.current && !handoff?.browseOid) {
+        if (groups.length > 0 && !selectedKeyRef.current && !handoffBrowseOidRef.current) {
           const firstNode = groups[0].children?.[0];
           if (firstNode) {
             setExpandedModules((prev) => new Set([...prev, groups[0].name]));
@@ -336,7 +370,7 @@ export const BrowserWorkspace: React.FC = () => {
           void expandOidSubtreeToDepth(sortedChildren, expandDepth);
         }
 
-        if (sortedChildren.length > 0 && !selectedKeyRef.current && !handoff?.browseOid) {
+        if (sortedChildren.length > 0 && !selectedKeyRef.current && !handoffBrowseOidRef.current) {
           void loadNodeDetail(sortedChildren[0].oid, sortedChildren[0].module);
         }
       }
@@ -351,7 +385,6 @@ export const BrowserWorkspace: React.FC = () => {
     typeFilter,
     oidRoot,
     expandDepth,
-    handoff?.browseOid,
     loadNodeDetail,
     notify,
     expandOidSubtreeToDepth,
@@ -370,6 +403,8 @@ export const BrowserWorkspace: React.FC = () => {
       setSearchResults(null);
       return;
     }
+    const seq = ++searchSeqRef.current;
+    const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setTreeLoading(true);
       try {
@@ -386,31 +421,48 @@ export const BrowserWorkspace: React.FC = () => {
           const clean = stripLeadingOidDot(q);
           const candidateOids = clean.endsWith('.0') ? [clean, clean.slice(0, -2)] : [clean];
           for (const candidate of candidateOids) {
-            const nodeRes = await api.getBrowseNode(candidate, moduleFilter || undefined).catch(() => null);
+            const nodeRes = await api
+              .getBrowseNode(candidate, moduleFilter || undefined, controller.signal)
+              .catch(() => null);
+            if (searchSeqRef.current !== seq) return;
             if (nodeRes?.node) {
               pushUnique(nodeRes.node);
             }
           }
           const oidTreeRes = await api
-            .getOidTree(clean, moduleFilter || undefined, typeFilter || undefined, 1)
+            .getOidTree(clean, moduleFilter || undefined, typeFilter || undefined, 1, controller.signal)
             .catch(() => null);
+          if (searchSeqRef.current !== seq) return;
           for (const child of [...(oidTreeRes?.children || [])].sort(compareOidNodes)) {
             pushUnique(child);
           }
         }
 
-        const res = await api.searchBrowse(q, moduleFilter || undefined, typeFilter || undefined, 120);
+        const res = await api.searchBrowse(
+          q,
+          moduleFilter || undefined,
+          typeFilter || undefined,
+          120,
+          controller.signal
+        );
+        if (searchSeqRef.current !== seq) return;
         for (const item of res.results || []) {
           pushUnique(item);
         }
         setSearchResults(merged);
       } catch (err) {
+        if ((err as Error)?.name === 'AbortError' || searchSeqRef.current !== seq) return;
         notify(err instanceof Error ? err.message : 'MIB search failed', 'error');
       } finally {
-        setTreeLoading(false);
+        if (searchSeqRef.current === seq) {
+          setTreeLoading(false);
+        }
       }
     }, 180);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [searchQuery, moduleFilter, typeFilter, notify]);
 
   const toggleOidExpand = async (node: MibNodeRecord) => {
@@ -620,7 +672,7 @@ export const BrowserWorkspace: React.FC = () => {
     Boolean(mibSummary?.recompile_recommended || mibSummary?.needs_recompile);
 
   return (
-    <div className="p-4 lg:p-6 max-w-[1600px] mx-auto space-y-4">
+    <div className="p-4 lg:p-6 max-w-[1600px] mx-auto w-full min-h-full lg:h-full flex flex-col gap-4 lg:overflow-hidden">
       {showRecompileNotice && (
         <div
           role="status"
@@ -833,9 +885,9 @@ export const BrowserWorkspace: React.FC = () => {
       </div>
 
       {/* Split Explorer & Inspector */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Left Tree Pane */}
-        <section className="lg:col-span-5 xl:col-span-5 bg-[var(--tui-bg-surface)] border border-[var(--tui-border-default)] rounded-xl overflow-hidden flex flex-col h-[500px] lg:h-[calc(100vh-195px)] min-h-[420px]">
+        <section className="lg:col-span-5 xl:col-span-5 bg-[var(--tui-bg-surface)] border border-[var(--tui-border-default)] rounded-xl overflow-hidden flex flex-col h-[500px] lg:h-full min-h-0">
           <div className="px-3.5 py-2.5 border-b border-[var(--tui-border-default)] bg-[var(--tui-bg-subtle)] flex items-center justify-between text-[11px] font-mono text-[var(--tui-ink-muted)]">
             <span className="flex items-center gap-1.5 uppercase tracking-wider font-semibold">
               <FolderTree className="w-3.5 h-3.5 text-[var(--tui-brand)]" />
@@ -964,7 +1016,7 @@ export const BrowserWorkspace: React.FC = () => {
         </section>
 
         {/* Right Object Inspector */}
-        <section className="lg:col-span-7 xl:col-span-7 bg-[var(--tui-bg-surface)] border border-[var(--tui-border-default)] rounded-xl overflow-hidden flex flex-col min-h-[460px] lg:h-[calc(100vh-195px)]">
+        <section className="lg:col-span-7 xl:col-span-7 bg-[var(--tui-bg-surface)] border border-[var(--tui-border-default)] rounded-xl overflow-hidden flex flex-col min-h-[460px] lg:h-full lg:min-h-0">
           {detailLoading ? (
             <div className="flex-1 flex items-center justify-center text-xs text-[var(--tui-ink-muted)] gap-2">
               <Loader2 className="w-4 h-4 animate-spin text-[var(--tui-brand)]" />
@@ -1020,17 +1072,20 @@ export const BrowserWorkspace: React.FC = () => {
 
                   {/* Cross-workspace handoffs */}
                   <div className="flex items-center gap-2 shrink-0">
-                    {detail.node.oid && (
-                      <button
-                        type="button"
-                        onClick={() => navigate('walker', { walkOid: detail.node.oid })}
-                        className="tui-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer"
-                      >
-                        <Radar className="w-3.5 h-3.5" />
-                        Walk OID
-                      </button>
-                    )}
-                    {detail.node.entry_type === 'notification' && (
+                    {detail.node.oid &&
+                      detail.node.entry_type !== 'notification' &&
+                      detail.node.type !== 'NotificationType' && (
+                        <button
+                          type="button"
+                          onClick={() => navigate('walker', { walkOid: detail.node.oid })}
+                          className="tui-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer"
+                        >
+                          <Radar className="w-3.5 h-3.5" />
+                          Walk OID
+                        </button>
+                      )}
+                    {(detail.node.entry_type === 'notification' ||
+                      detail.node.type === 'NotificationType') && (
                       <button
                         type="button"
                         onClick={() =>
@@ -1130,16 +1185,19 @@ export const BrowserWorkspace: React.FC = () => {
                       <Table2 className="w-3.5 h-3.5" />
                       Row Indexes
                     </h3>
-                    <div className="flex flex-wrap gap-1.5">
-                      {detail.node.indexes.map((idx) => (
-                        <span
-                          key={idx}
+                    <ol className="flex flex-wrap gap-1.5">
+                      {detail.node.indexes.map((idx, pos) => (
+                        <li
+                          key={`${pos}-${idx}`}
                           className="px-2 py-1 text-xs font-mono rounded-md bg-[var(--tui-bg-muted)] border border-[var(--tui-border-default)] text-[var(--tui-ink-primary)]"
                         >
+                          <span className="text-[var(--tui-ink-muted)] tabular-nums">
+                            {pos + 1}.
+                          </span>{' '}
                           {idx}
-                        </span>
+                        </li>
                       ))}
-                    </div>
+                    </ol>
                   </div>
                 )}
 

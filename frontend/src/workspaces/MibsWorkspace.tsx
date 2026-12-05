@@ -61,7 +61,6 @@ export const MibsWorkspace: React.FC = () => {
     navigate,
     notify,
     confirm,
-    refreshLiveState,
     mergeMibSummary,
     mibSummary,
     mibRefreshVersion,
@@ -120,40 +119,60 @@ export const MibsWorkspace: React.FC = () => {
   const [diffData, setDiffData] = useState<BundleDiffResponse | null>(null);
   const [activatingId, setActivatingId] = useState<number | null>(null);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [statusRes, trapsRes, bundlesRes] = await Promise.all([
-        api.getMibStatus(),
-        api.getTrapCatalog(),
-        api.listBundles(),
-      ]);
-      setStatusData(statusRes);
-      setTrapCatalog(trapsRes.traps || []);
-      setBundles(bundlesRes.bundles || []);
-      setPreviousActiveBundleId(bundlesRes.previous_active_bundle_id ?? null);
-      mergeMibSummary({
-        loaded: statusRes.loaded,
-        failed: statusRes.failed,
-        traps_available:
-          statusRes.traps_available ?? (trapsRes.traps ? trapsRes.traps.length : undefined),
-        active_bundle_id: bundlesRes.active_bundle_id ?? statusRes.active_bundle_id,
-        producer_version: statusRes.producer_version,
-        recompile_recommended:
-          statusRes.recompile_recommended ?? statusRes.needs_recompile ?? bundlesRes.recompile_recommended,
-        needs_recompile:
-          statusRes.needs_recompile ?? statusRes.recompile_recommended ?? bundlesRes.recompile_recommended,
-      });
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to load MIB catalog', 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [mergeMibSummary, notify]);
+  const loadAllSeqRef = useRef(0);
+  const lastManualLoadAtRef = useRef(0);
+  const lastSeenRefreshVersionRef = useRef(mibRefreshVersion);
+
+  const loadAll = useCallback(
+    async (opts?: { manual?: boolean }) => {
+      const seq = ++loadAllSeqRef.current;
+      if (opts?.manual) {
+        lastManualLoadAtRef.current = Date.now();
+      }
+      setLoading(true);
+      try {
+        const [statusRes, trapsRes, bundlesRes] = await Promise.all([
+          api.getMibStatus(),
+          api.getTrapCatalog(),
+          api.listBundles(),
+        ]);
+        if (loadAllSeqRef.current !== seq) return;
+        setStatusData(statusRes);
+        setTrapCatalog(trapsRes.traps || []);
+        setBundles(bundlesRes.bundles || []);
+        setPreviousActiveBundleId(bundlesRes.previous_active_bundle_id ?? null);
+        mergeMibSummary({
+          loaded: statusRes.loaded,
+          failed: statusRes.failed,
+          traps_available:
+            statusRes.traps_available ?? (trapsRes.traps ? trapsRes.traps.length : undefined),
+          active_bundle_id: bundlesRes.active_bundle_id ?? statusRes.active_bundle_id,
+          producer_version: statusRes.producer_version,
+          recompile_recommended:
+            statusRes.recompile_recommended ?? statusRes.needs_recompile ?? bundlesRes.recompile_recommended,
+          needs_recompile:
+            statusRes.needs_recompile ?? statusRes.recompile_recommended ?? bundlesRes.recompile_recommended,
+        });
+      } catch (err) {
+        if (loadAllSeqRef.current !== seq) return;
+        notify(err instanceof Error ? err.message : 'Failed to load MIB catalog', 'error');
+      } finally {
+        if (loadAllSeqRef.current === seq) {
+          setLoading(false);
+        }
+      }
+    },
+    [mergeMibSummary, notify]
+  );
 
   useEffect(() => {
+    const versionChanged = mibRefreshVersion !== lastSeenRefreshVersionRef.current;
+    lastSeenRefreshVersionRef.current = mibRefreshVersion;
+    if (versionChanged && Date.now() - lastManualLoadAtRef.current < 1500) {
+      return;
+    }
     void loadAll();
-  }, [loadAll, mibSummary?.active_bundle_id, mibRefreshVersion]);
+  }, [loadAll, mibRefreshVersion]);
 
   // Combined module inventory (active + any non-active uploaded sources)
   const combinedSources = useMemo<MibSourceFile[]>(() => {
@@ -234,32 +253,45 @@ export const MibsWorkspace: React.FC = () => {
     }
   };
 
-  // Validate uploaded batch automatically when files or group change
-  const runValidation = useCallback(
-    async (files: File[], group: string) => {
-      if (files.length === 0) {
-        setValidation(null);
-        return;
-      }
-      setValidating(true);
+  const validateSeqRef = useRef(0);
+
+  // Debounce validateMibBatch (300ms) with AbortController and sequence guard
+  useEffect(() => {
+    if (pendingFiles.length === 0) {
+      setValidation(null);
+      setValidating(false);
+      return;
+    }
+    const seq = ++validateSeqRef.current;
+    const controller = new AbortController();
+    setValidating(true);
+
+    const timer = window.setTimeout(async () => {
       try {
-        const res = await api.validateMibBatch(files, group);
+        const res = await api.validateMibBatch(pendingFiles, uploadGroup, controller.signal);
+        if (validateSeqRef.current !== seq) return;
         setValidation(res);
       } catch (err) {
+        if ((err as Error)?.name === 'AbortError' || validateSeqRef.current !== seq) return;
         notify(err instanceof Error ? err.message : 'MIB validation failed', 'error');
       } finally {
-        setValidating(false);
+        if (validateSeqRef.current === seq) {
+          setValidating(false);
+        }
       }
-    },
-    [notify]
-  );
+    }, 300);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [pendingFiles, uploadGroup, notify]);
 
   const handleStageFiles = (fileList: FileList | File[]) => {
     const arr = Array.from(fileList);
     if (arr.length === 0) return;
     setPendingFiles(arr);
     setUploadDrawerOpen(true);
-    void runValidation(arr, uploadGroup);
   };
 
   const handleCommitUpload = async (compileMode: 'full' | 'partial') => {
@@ -312,7 +344,7 @@ export const MibsWorkspace: React.FC = () => {
       setPendingFiles([]);
       setValidation(null);
       setUploadDrawerOpen(false);
-      await Promise.all([loadAll(), refreshLiveState()]);
+      await loadAll({ manual: true });
     } catch (err) {
       notify(err instanceof Error ? err.message : 'MIB upload failed', 'error');
     } finally {
@@ -347,7 +379,7 @@ export const MibsWorkspace: React.FC = () => {
         setOperationOutcome(null);
         notify('MIB bundle recompiled and activated cleanly', 'success');
       }
-      await Promise.all([loadAll(), refreshLiveState()]);
+      await loadAll({ manual: true });
     } catch (err) {
       notify(err instanceof Error ? err.message : 'MIB reload failed', 'error');
     } finally {
@@ -391,7 +423,7 @@ export const MibsWorkspace: React.FC = () => {
       } else {
         notify(`Deleted ${deletedCount} uploaded MIB source(s)`, 'success');
       }
-      await Promise.all([loadAll(), refreshLiveState()]);
+      await loadAll({ manual: true });
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to delete MIBs', 'error');
     }
@@ -446,7 +478,7 @@ export const MibsWorkspace: React.FC = () => {
     try {
       await api.activateBundle(bundle.id);
       notify(`Activated bundle #${bundle.id}`, 'success');
-      await Promise.all([loadAll(), refreshLiveState()]);
+      await loadAll({ manual: true });
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Bundle activation failed', 'error');
     } finally {
@@ -713,6 +745,7 @@ export const MibsWorkspace: React.FC = () => {
               type="file"
               multiple
               accept=".mib,.txt,.my"
+              aria-label="Select MIB files to upload"
               className="hidden"
               onChange={(e) => {
                 if (e.target.files?.length) handleStageFiles(e.target.files);
@@ -1417,7 +1450,6 @@ export const MibsWorkspace: React.FC = () => {
                 value={uploadGroup}
                 onChange={(e) => {
                   setUploadGroup(e.target.value);
-                  if (pendingFiles.length > 0) void runValidation(pendingFiles, e.target.value);
                 }}
                 placeholder="e.g. common, cisco, juniper"
                 className="w-full px-3 py-1.5 text-xs font-mono rounded-md bg-[var(--tui-bg-subtle)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)]"

@@ -183,7 +183,6 @@ export const EmptyPane: React.FC<{
 
 export const ToastStack: React.FC = () => {
   const { toasts, dismissToast } = useWorkbench();
-  if (toasts.length === 0) return null;
 
   const iconFor = (tone: 'success' | 'error' | 'warning' | 'info') => {
     if (tone === 'success') return <CheckCircle2 className="w-4 h-4 text-[var(--tui-success)] shrink-0" />;
@@ -193,13 +192,16 @@ export const ToastStack: React.FC = () => {
   };
 
   return (
-    <div className="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 w-80 max-w-[calc(100vw-2rem)]">
+    <div
+      aria-live="polite"
+      aria-atomic="false"
+      className="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 w-80 max-w-[calc(100vw-2rem)] pointer-events-none"
+    >
       {toasts.map((t) => (
         <div
           key={t.id}
           role="status"
-          aria-live="polite"
-          className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-[var(--tui-bg-surface)] border border-[var(--tui-border-default)] shadow-lg text-xs text-[var(--tui-ink-primary)]"
+          className="pointer-events-auto flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-[var(--tui-bg-surface)] border border-[var(--tui-border-default)] shadow-lg text-xs text-[var(--tui-ink-primary)]"
         >
           <div className="mt-0.5">{iconFor(t.tone)}</div>
           <span className="flex-1 leading-relaxed break-words">{t.message}</span>

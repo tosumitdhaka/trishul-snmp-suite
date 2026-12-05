@@ -77,12 +77,6 @@ export const AuthGate: React.FC = () => {
             <span className="text-sm font-bold tracking-tight">Trishul Workbench</span>
           </div>
           <div className="ml-auto flex items-center gap-2">
-            <a
-              href="/"
-              className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[var(--tui-border-control)] text-[var(--tui-ink-secondary)] hover:bg-[var(--tui-bg-hover)]"
-            >
-              Classic UI
-            </a>
             <button
               type="button"
               onClick={toggleTheme}
