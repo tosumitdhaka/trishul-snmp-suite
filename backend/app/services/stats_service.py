@@ -33,10 +33,16 @@ async def get_stats(
     runtime_service,
     settings=None,
 ) -> dict[str, Any]:
-    runtime_state = await runtime_service.get_state()
-    responder = runtime_state.get("responder") or {}
-    received_total = int(history_service.list_events(direction="received", limit=1, offset=0)["total"])
-    sent_total = int(history_service.list_events(direction="sent", limit=1, offset=0)["total"])
+    if hasattr(runtime_service, "get_responder_status"):
+        responder = (await runtime_service.get_responder_status()) or {}
+    else:
+        runtime_state = await runtime_service.get_state()
+        responder = runtime_state.get("responder") or {}
+
+    direction_counts = history_service.count_by_direction()
+    received_total = int(direction_counts.get("received", 0))
+    sent_total = int(direction_counts.get("sent", 0))
+
     configured_object_count = responder.get("configured_object_count")
     runtime_settings = settings or getattr(history_service, "settings", None) or get_settings()
     upload_count = _count_uploaded_sources(runtime_settings.data_dir / "mibs")

@@ -5,8 +5,11 @@ Call init_state_store(settings) at app startup.
 """
 from __future__ import annotations
 
+import threading
 from datetime import datetime, timezone
 from typing import Any
+
+from sqlalchemy import select, text
 
 from app.models import AppSetting
 
@@ -44,19 +47,42 @@ _DEFAULTS: dict[str, Any] = {
     _MIB_RELOAD_COUNT_KEY: 0,
 }
 
+_DEFAULT_KEYS: tuple[str, ...] = tuple(_DEFAULTS.keys())
+
+
+def _clone_snapshot(values: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: list(value) if isinstance(value, list) else value
+        for key, value in values.items()
+    }
+
 
 class StateStore:
     def __init__(self, session_factory) -> None:
         self._session_factory = session_factory
+        self._lock = threading.Lock()
+        self._snapshot_cache: dict[str, Any] | None = None
+
+    def invalidate_cache(self) -> None:
+        with self._lock:
+            self._snapshot_cache = None
 
     def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            if self._snapshot_cache is not None:
+                return _clone_snapshot(self._snapshot_cache)
+
         with self._session_factory() as session:
-            values = dict(_DEFAULTS)
-            for key in _DEFAULTS:
-                row = session.get(AppSetting, key)
-                if row is not None:
-                    values[key] = row.value_json
-            return values
+            rows = session.scalars(
+                select(AppSetting).where(AppSetting.key.in_(_DEFAULT_KEYS))
+            ).all()
+            values = _clone_snapshot(_DEFAULTS)
+            for row in rows:
+                values[row.key] = row.value_json
+
+        with self._lock:
+            self._snapshot_cache = _clone_snapshot(values)
+        return _clone_snapshot(values)
 
     def get_value(self, key: str, default: Any = None) -> Any:
         fallback = _DEFAULTS.get(key, default)
@@ -73,6 +99,7 @@ class StateStore:
             else:
                 row.value_json = value
             session.commit()
+        self.invalidate_cache()
 
     def counter(self, key: str) -> int:
         raw = self.get_value(key, 0)
@@ -82,21 +109,24 @@ class StateStore:
             return 0
 
     def increment_counter(self, key: str, amount: int = 1) -> int:
+        delta = int(amount or 0)
         with self._session_factory() as session:
-            row = session.get(AppSetting, key)
-            current = 0
-            if row is not None:
-                try:
-                    current = int(row.value_json or 0)
-                except (TypeError, ValueError):
-                    pass
-            updated = max(0, current + int(amount or 0))
-            if row is None:
-                session.add(AppSetting(key=key, value_json=updated))
-            else:
-                row.value_json = updated
+            updated = session.execute(
+                text(
+                    """
+                    INSERT INTO app_settings (key, value_json)
+                    VALUES (:key, MAX(0, :delta))
+                    ON CONFLICT(key) DO UPDATE SET
+                        value_json = MAX(0, COALESCE(CAST(app_settings.value_json AS INTEGER), 0) + :delta),
+                        updated_at = CURRENT_TIMESTAMP
+                    RETURNING CAST(value_json AS INTEGER)
+                    """
+                ),
+                {"key": key, "delta": delta},
+            ).scalar_one()
             session.commit()
-            return updated
+        self.invalidate_cache()
+        return max(0, int(updated or 0))
 
     def uptime_seconds(self, key: str) -> int | None:
         started_at = self.get_value(key)
@@ -146,4 +176,6 @@ def get_state_store() -> StateStore:
 
 def reset_state_store() -> None:
     global _store
+    if _store is not None:
+        _store.invalidate_cache()
     _store = None

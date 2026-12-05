@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from dataclasses import dataclass
 from typing import Any
@@ -12,6 +13,9 @@ from app.services.session import SessionService
 
 logger = logging.getLogger(__name__)
 
+WS_SEND_TIMEOUT_SECONDS = 5.0
+STATS_BROADCAST_DEBOUNCE_SECONDS = 0.25
+
 
 @dataclass(slots=True)
 class ManagedConnection:
@@ -21,24 +25,40 @@ class ManagedConnection:
 
 class WebSocketManager:
     def __init__(self) -> None:
-        self._connections: list[ManagedConnection] = []
+        self._connections: dict[WebSocket, ManagedConnection] = {}
 
     async def connect(self, websocket: WebSocket, *, token: str) -> None:
         await websocket.accept()
-        self._connections.append(ManagedConnection(websocket=websocket, token=token))
+        self._connections[websocket] = ManagedConnection(websocket=websocket, token=token)
         logger.debug("WebSocket client connected; active=%d", len(self._connections))
 
     def disconnect(self, websocket: WebSocket) -> None:
-        remaining = [item for item in self._connections if item.websocket is not websocket]
-        if len(remaining) != len(self._connections):
-            self._connections = remaining
+        if self._connections.pop(websocket, None) is not None:
             logger.debug("WebSocket client disconnected; active=%d", len(self._connections))
 
     async def send_to(self, websocket: WebSocket, payload: dict[str, Any]) -> None:
         try:
-            await websocket.send_json(payload)
+            text_payload = json.dumps(payload, default=str)
+            await self._send_serialized(websocket, payload, text_payload)
         except Exception:
             self.disconnect(websocket)
+
+    async def _send_serialized(
+        self,
+        websocket: WebSocket,
+        payload: dict[str, Any],
+        text_payload: str,
+    ) -> None:
+        if hasattr(websocket, "send_text"):
+            await asyncio.wait_for(
+                websocket.send_text(text_payload),
+                timeout=WS_SEND_TIMEOUT_SECONDS,
+            )
+        else:
+            await asyncio.wait_for(
+                websocket.send_json(payload),
+                timeout=WS_SEND_TIMEOUT_SECONDS,
+            )
 
     async def broadcast(
         self,
@@ -49,25 +69,83 @@ class WebSocketManager:
         if not self._connections:
             return
 
+        connections = list(self._connections.values())
         session_service = SessionService(settings or get_settings())
-        dead: list[ManagedConnection] = []
-        for connection in list(self._connections):
-            valid, _username, _reason = session_service.validate_token(connection.token, touch=False)
-            if not valid:
-                dead.append(connection)
-                continue
-            try:
-                await connection.websocket.send_json(payload)
-            except Exception:
-                dead.append(connection)
+        unique_tokens = {conn.token for conn in connections}
 
-        for connection in dead:
-            await self._close_connection(connection, reason="Unauthorized")
+        def _validate_tokens() -> dict[str, bool]:
+            validity: dict[str, bool] = {}
+            for tok in unique_tokens:
+                valid, _username, _reason = session_service.validate_token(tok, touch=False)
+                validity[tok] = valid
+            return validity
+
+        token_validity = await asyncio.to_thread(_validate_tokens)
+
+        auth_dead: list[ManagedConnection] = []
+        live: list[ManagedConnection] = []
+        for connection in connections:
+            if not token_validity.get(connection.token, False):
+                auth_dead.append(connection)
+            else:
+                live.append(connection)
+
+        transport_dead: list[ManagedConnection] = []
+        if live:
+            text_payload = json.dumps(payload, default=str)
+
+            async def _send_one(conn: ManagedConnection) -> ManagedConnection | None:
+                try:
+                    await self._send_serialized(conn.websocket, payload, text_payload)
+                    return None
+                except Exception:
+                    return conn
+
+            results = await asyncio.gather(
+                *(_send_one(conn) for conn in live),
+                return_exceptions=False,
+            )
+            transport_dead = [conn for conn in results if conn is not None]
+
+        if auth_dead:
+            await asyncio.gather(
+                *(
+                    self._close_connection(conn, reason="Unauthorized", code=4001)
+                    for conn in auth_dead
+                ),
+                return_exceptions=True,
+            )
+        if transport_dead:
+            await asyncio.gather(
+                *(
+                    self._close_connection(conn, reason="Send failed", code=1011)
+                    for conn in transport_dead
+                ),
+                return_exceptions=True,
+            )
 
     async def close_sessions_for_token(self, token: str, *, reason: str = "Logged out") -> None:
-        targets = [item for item in list(self._connections) if item.token == token]
-        for connection in targets:
-            await self._close_connection(connection, reason=reason)
+        targets = [item for item in list(self._connections.values()) if item.token == token]
+        if not targets:
+            return
+        await asyncio.gather(
+            *(self._close_connection(connection, reason=reason, code=4001) for connection in targets),
+            return_exceptions=True,
+        )
+
+    async def shutdown(self) -> None:
+        _cancel_pending_stats_broadcast()
+        targets = list(self._connections.values())
+        if not targets:
+            return
+        await asyncio.gather(
+            *(
+                self._close_connection(connection, reason="Server shutting down", code=1001)
+                for connection in targets
+            ),
+            return_exceptions=True,
+        )
+        self._connections.clear()
 
     async def _close_connection(
         self,
@@ -95,16 +173,20 @@ async def broadcast_reauth_required() -> None:
     4001 code so the UI returns to the login screen immediately instead of
     waiting for the next REST 401.
     """
-    connections = list(ws_manager._connections)
+    connections = list(ws_manager._connections.values())
     if not connections:
         return
     payload: dict[str, Any] = {"type": "reauth_required", "reason": "credentials_updated"}
-    for connection in connections:
+    text_payload = json.dumps(payload, default=str)
+
+    async def _notify_and_close(connection: ManagedConnection) -> None:
         try:
-            await connection.websocket.send_json(payload)
+            await ws_manager._send_serialized(connection.websocket, payload, text_payload)
         except Exception:
             pass
-        await ws_manager._close_connection(connection, reason="Session invalidated")
+        await ws_manager._close_connection(connection, reason="Session invalidated", code=4001)
+
+    await asyncio.gather(*(_notify_and_close(conn) for conn in connections), return_exceptions=True)
 
 
 _MIB_SOURCE_EXTENSIONS = {".mib", ".txt", ".my"}
@@ -245,7 +327,7 @@ async def broadcast_simulator_log(
     )
 
 
-def _schedule(coro: Any, *, label: str) -> None:
+def _schedule(coro: Any, *, label: str) -> asyncio.Task[Any] | None:
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -253,21 +335,54 @@ def _schedule(coro: Any, *, label: str) -> None:
             coro.close()
         except Exception:
             pass
-        return
+        return None
 
     task = loop.create_task(coro)
 
     def _log_failure(done_task: asyncio.Task[Any]) -> None:
+        if done_task.cancelled():
+            return
         try:
             done_task.result()
         except Exception:
             logger.exception("Realtime %s task failed", label)
 
     task.add_done_callback(_log_failure)
+    return task
+
+
+_pending_stats_task: asyncio.Task[Any] | None = None
+_pending_stats_settings: Settings | None = None
+
+
+def _cancel_pending_stats_broadcast() -> None:
+    global _pending_stats_task, _pending_stats_settings
+    if _pending_stats_task is not None and not _pending_stats_task.done():
+        _pending_stats_task.cancel()
+    _pending_stats_task = None
+    _pending_stats_settings = None
 
 
 def schedule_stats_broadcast(settings: Settings | None = None) -> None:
-    _schedule(broadcast_stats(settings=settings), label="stats")
+    global _pending_stats_task, _pending_stats_settings
+    _pending_stats_settings = settings
+    if _pending_stats_task is not None and not _pending_stats_task.done():
+        return
+
+    async def _debounced_stats() -> None:
+        global _pending_stats_task, _pending_stats_settings
+        try:
+            await asyncio.sleep(STATS_BROADCAST_DEBOUNCE_SECONDS)
+            target_settings = _pending_stats_settings
+            _pending_stats_task = None
+            _pending_stats_settings = None
+            await broadcast_stats(settings=target_settings)
+        except asyncio.CancelledError:
+            _pending_stats_task = None
+            _pending_stats_settings = None
+            raise
+
+    _pending_stats_task = _schedule(_debounced_stats(), label="stats")
 
 
 def schedule_simulator_log_broadcast(
