@@ -61,9 +61,10 @@ Responsibilities at startup:
 
 Source lives under `frontend/` and builds to `frontend/dist/`.
 
-The shipped UI is organized around seven pages:
+The shipped React 19 + TypeScript + Tailwind CSS v4 SPA is organized around
+seven workspaces:
 
-- `Dashboard`
+- `Overview`
 - `Simulator`
 - `Walk & Parse`
 - `Traps`
@@ -71,9 +72,13 @@ The shipped UI is organized around seven pages:
 - `MIB Manager`
 - `Settings`
 
-The shell uses hash navigation, page partial loading, and the API surface
-exposed by the backend, plus `/api/ws` for live updates on the main
-operational pages.
+Client-side navigation uses the browser History API (`window.history.pushState`
+and `popstate` across `/` and `/<workspace>` paths, with legacy `#dashboard`
+redirects mapped to `Overview`) backed by `SPAStaticFiles` fallback to
+`index.html` in FastAPI. Shared session, navigation, and live telemetry state
+flow through `WorkbenchContext` (`frontend/src/context/WorkbenchContext.tsx`),
+which calls `/api/...` endpoints and maintains the `/api/ws` WebSocket
+connection with keepalive watchdog and exponential backoff.
 
 ### API Routes
 
@@ -83,13 +88,14 @@ services.
 
 Route modules:
 
-- `settings.py` — login, logout, session check, auth, app settings
+- `settings.py` — login, logout, session check, auth rotation, app settings, `/api/healthz/ui`
 - `stats.py` — stats read and reset
 - `simulator.py` — simulator start, stop, restart, status, custom data, logs
 - `walker.py` — walk execute
-- `traps.py` — listener start, stop, status, send, event list, clear
-- `mibs.py` — MIB status, upload, reload, validate, export, delete, objects, resolve
-- `browser.py` — OID browser: modules, tree, search, node detail
+- `traps.py` — listener start, stop, status, send trap/inform, replay, decode, resolve-mibs toggle, event list, clear/delete
+- `mibs.py` — MIB status, upload, reload, validate, fetch dependencies, export, download, delete, objects, traps, resolve
+- `bundles.py` — bundle lifecycle: list, detail, diff, activate (rollback)
+- `browser.py` — OID browser (`modules`, `tree`, `search`, `node`), `/api/mibs/bundle-summary`, and `/api/bundles/{bundle_set_id}/oid-index`
 - `system.py` — metadata, health
 - `ws.py` — WebSocket endpoint
 

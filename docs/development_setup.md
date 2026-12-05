@@ -20,8 +20,8 @@ SNMP stack.
 ## Recommended Daily Workflow
 
 1. Use the repo-root virtual environment for backend work.
-2. Rebuild `frontend/dist` after frontend changes.
-3. Run the test suite before merging runtime, API, or packaging changes.
+2. Use the Vite dev server (`npm run dev`) for fast frontend HMR iteration, and rebuild `frontend/dist` (`npm run build`) before testing the FastAPI-served bundle or cutting a commit.
+3. Run both backend (`pytest`) and frontend (`typecheck`, `lint`, `test`) suites before merging runtime, API, UI, or packaging changes.
 
 ## Local Full Stack With The Installer
 
@@ -70,17 +70,43 @@ Notes:
 - the backend serves `frontend/dist`, not raw frontend source files
 - if `frontend/dist` is missing, the backend shows a placeholder page
 
-## Frontend Iteration
+## Frontend Iteration (Vite Dev Server & Production Build)
 
-After frontend edits, rebuild:
+`frontend/` runs a Vite dev server (`frontend/vite.config.ts`) with hot module
+replacement (HMR) and an integrated `/api` proxy (both HTTP and WebSocket):
 
 ```bash
 cd frontend
 npm ci
-npm run build
+npm run dev
 ```
 
-`frontend/` is a static shell build with no dev server.
+Port alignment:
+
+- **Vite dev server:** `http://127.0.0.1:3000` (configured in `vite.config.ts` on port `3000`).
+- **API & WebSocket proxy target:** defaults to `http://127.0.0.1:8000`, which
+  matches the native `uvicorn ... --port 8000` loop above.
+- **Proxying to a containerized backend (e.g., port `8980`):** set
+  `TRISHUL_API_ORIGIN`:
+
+```bash
+TRISHUL_API_ORIGIN=http://127.0.0.1:8980 npm run dev
+```
+
+Because Vite proxies `/api` from `127.0.0.1:3000` to the backend, browser
+requests stay same-origin and avoid CORS issues. If you call the backend
+directly cross-origin from port `3000`, add `http://localhost:3000` (or
+`http://127.0.0.1:3000`) to `ALLOWED_ORIGINS`.
+
+Frontend verification and production build commands:
+
+```bash
+cd frontend
+npm run typecheck   # tsc --noEmit
+npm run lint        # eslint .
+npm test            # vitest run
+npm run build       # tsc --noEmit && vite build -> frontend/dist
+```
 
 ## Running Tests
 
