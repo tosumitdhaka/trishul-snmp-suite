@@ -60,6 +60,7 @@ export interface SaveSimulatorDataResponse {
 }
 
 export interface SimulatorLogEntry {
+  id?: number;
   time: string;
   timestamp?: string;
   last_event_timestamp?: string;
