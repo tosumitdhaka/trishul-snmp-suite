@@ -11,6 +11,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { useWorkbench } from '../context/WorkbenchContext';
+import { telemetryStore } from '../context/telemetryStore';
 import { api } from '../lib/api';
 import {
   downloadTextFile,
@@ -20,7 +21,7 @@ import {
 import { SecretInput, StatusLabel } from '../components/UiPrimitives';
 
 export const SettingsWorkspace: React.FC = () => {
-  const { meta, username, notify, confirm, refreshLiveState, invalidateLocalSession, stats } =
+  const { meta, username, notify, confirm, refreshLiveState, invalidateLocalSession } =
     useWorkbench();
 
   // Credentials form
@@ -161,7 +162,7 @@ export const SettingsWorkspace: React.FC = () => {
   const handleExportStats = async () => {
     setExportingStats(true);
     try {
-      const latest = stats || (await api.getStats());
+      const latest = telemetryStore.getSnapshot().stats || (await api.getStats());
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
       downloadTextFile(
         `trishul-stats-${stamp}.json`,
@@ -541,10 +542,7 @@ export const SettingsWorkspace: React.FC = () => {
             </p>
             <div className="text-[11px] font-mono text-[var(--tui-ink-muted)] pt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
               {meta?.author && <span>Author: {meta.author} ·</span>}
-              <span>Shared Session &amp; Backend Contract ·</span>
-              <a href="/" className="text-[var(--tui-brand-ink)] hover:underline">
-                Switch to Classic UI
-              </a>
+              <span>Shared Session &amp; Backend Contract</span>
             </div>
           </div>
         </section>
