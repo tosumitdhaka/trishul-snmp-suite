@@ -943,10 +943,12 @@ def test_get_responder_status_is_lightweight_and_reports_restart_required(isolat
         assert status["communities"] == ["public"]
         assert status["request_count"] == 0
         assert status["restart_required"] is False
-        # The lightweight view must not serialize every configured object/rule.
+        # The lightweight view must not serialize every configured object/rule,
+        # but still reports exact O(1) counts for stats_service.
         assert status["configured_objects"] is None
         assert status["configured_rules"] is None
-        assert status["configured_object_count"] is None
+        assert status["configured_object_count"] == 1
+        assert status["configured_rule_count"] == 0
         await service.stop_responder()
 
     asyncio.run(scenario())

@@ -365,6 +365,8 @@ class RuntimeService:
                 configured_rules=None,
                 active_bundle=active_bundle,
             )
+            responder["configured_object_count"] = len(self._responder_objects)
+            responder["configured_rule_count"] = len(self._responder_rules)
             responder["request_count"] = self._responder_request_count
             responder["last_activity"] = self._responder_last_activity
             responder["restart_required"] = (
@@ -678,6 +680,7 @@ class RuntimeService:
                         "Responder is bound to an older active bundle. Restart it before changing objects."
                     )
 
+            previous_objects = list(self._responder_objects)
             if replace:
                 self._responder_objects = list(prepared_objects)
             else:
@@ -685,7 +688,6 @@ class RuntimeService:
 
             responder = self._responder
             responder_source = self._responder_source
-            configured_objects = list(self._responder_objects)
 
             if responder_source is not None:
                 try:
@@ -699,6 +701,15 @@ class RuntimeService:
                         for spec in prepared_objects:
                             responder_source.set_object(spec.oid, spec.value)
                 except (TsnmpError, RuntimeError, ValueError) as exc:
+                    self._responder_objects = previous_objects
+                    try:
+                        responder_source.clear()
+                        for spec in previous_objects:
+                            responder_source.set_object(spec.oid, spec.value)
+                        for rule_spec in self._responder_rules:
+                            responder_source.set_object(rule_spec.oid, rule_spec.rule)
+                    except (TsnmpError, RuntimeError, ValueError):
+                        pass
                     raise RuntimeServiceError(str(exc)) from exc
             elif responder is not None:
                 try:
@@ -706,7 +717,17 @@ class RuntimeService:
                         responder.clear_objects()
                     responder.set_objects(self._runtime_object_inputs(prepared_objects))
                 except (TsnmpError, RuntimeError, ValueError) as exc:
+                    self._responder_objects = previous_objects
+                    try:
+                        if hasattr(responder, "clear_objects"):
+                            responder.clear_objects()
+                        if previous_objects and hasattr(responder, "set_objects"):
+                            responder.set_objects(self._runtime_object_inputs(previous_objects))
+                    except (TsnmpError, RuntimeError, ValueError):
+                        pass
                     raise RuntimeServiceError(str(exc)) from exc
+
+            configured_objects = list(self._responder_objects)
 
         state = await self.get_state()
         state["responder"]["configured_object_count"] = len(configured_objects)

@@ -431,3 +431,45 @@ def test_run_responder_and_listener_close_on_unexpected_exception(isolated_db):
         assert service._listener_last_error == "boom listener"
 
     asyncio.run(scenario())
+
+
+def test_set_responder_objects_restores_previous_objects_on_live_update_error(isolated_db):
+    from app.services.runtime import RuntimeObjectSpec, RuntimeService, RuntimeServiceError
+    from trishul_snmp.types import IntegerValue
+
+    service = RuntimeService(isolated_db["settings"])
+    original_spec = RuntimeObjectSpec(
+        target="1.3.6.1.2.1.1.1.0",
+        oid=(1, 3, 6, 1, 2, 1, 1, 1, 0),
+        value=IntegerValue(1),
+    )
+    service._responder_objects = [original_spec]
+
+    class FailingResponder:
+        def __init__(self) -> None:
+            self.objects = [("1.3.6.1.2.1.1.1.0", IntegerValue(1))]
+            self.fail_next = True
+
+        def clear_objects(self) -> None:
+            self.objects = []
+
+        def set_objects(self, items) -> None:
+            if self.fail_next:
+                self.fail_next = False
+                raise RuntimeError("live responder update failed")
+            self.objects = list(items)
+
+    responder = FailingResponder()
+    service._responder = responder
+
+    with pytest.raises(RuntimeServiceError, match="live responder update failed"):
+        asyncio.run(
+            service.set_responder_objects(
+                objects=[{"target": "1.3.6.1.2.1.1.5.0", "value": {"type": "integer", "value": 99}}],
+                replace=True,
+            )
+        )
+
+    assert service._responder_objects == [original_spec]
+    assert len(responder.objects) == 1
+    assert responder.objects[0][0] == "1.3.6.1.2.1.1.1.0"
