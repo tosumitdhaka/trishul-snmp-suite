@@ -567,8 +567,8 @@ restore_data() {
     stop_container
     ensure_volume
     local backup_dir backup_basename
-    backup_dir="$(cd "$(dirname "$backup_file")" && pwd)"
-    backup_basename="$(basename "$backup_file")"
+    backup_dir="$(cd -- "$(dirname -- "$backup_file")" && pwd)"
+    backup_basename="$(basename -- "$backup_file")"
     echo "Restoring from: $backup_file"
     docker run --rm \
         "${DOCKER_PLATFORM_ARGS[@]}" \

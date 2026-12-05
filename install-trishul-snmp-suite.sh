@@ -502,9 +502,9 @@ volume_exists() {
 volume_has_data() {
     local volume_name="$1"
     mapfile -t DOCKER_PLATFORM_ARGS < <(docker_platform_args)
-    docker run --rm \
+    docker run --rm --user 0 \
         "${DOCKER_PLATFORM_ARGS[@]}" \
-        -v "${volume_name}:/data" \
+        -v "${volume_name}:/data:ro" \
         "$APP_IMAGE" \
         sh -c 'find /data -mindepth 1 -print -quit 2>/dev/null | grep -q .'
 }
@@ -515,6 +515,15 @@ ensure_volume() {
         docker volume create "$VOLUME_NAME" >/dev/null
         echo -e "${GREEN}Volume created${NC}"
     fi
+}
+
+ensure_volume_ownership() {
+    mapfile -t DOCKER_PLATFORM_ARGS < <(docker_platform_args)
+    docker run --rm --user 0 \
+        "${DOCKER_PLATFORM_ARGS[@]}" \
+        -v "${VOLUME_NAME}:/data" \
+        "$APP_IMAGE" \
+        chown -R 10001:10001 /data
 }
 
 migrate_legacy_volume() {
@@ -536,12 +545,12 @@ migrate_legacy_volume() {
 
     mapfile -t DOCKER_PLATFORM_ARGS < <(docker_platform_args)
     echo -e "${BLUE}Migrating data from ${LEGACY_VOLUME_NAME} to ${VOLUME_NAME}...${NC}"
-    docker run --rm \
+    docker run --rm --user 0 \
         "${DOCKER_PLATFORM_ARGS[@]}" \
-        -v "${LEGACY_VOLUME_NAME}:/from" \
+        -v "${LEGACY_VOLUME_NAME}:/from:ro" \
         -v "${VOLUME_NAME}:/to" \
         "$APP_IMAGE" \
-        sh -c 'cp -a /from/. /to/'
+        sh -c 'cp -a /from/. /to/ && chown -R 10001:10001 /to'
     echo -e "${GREEN}Legacy volume copied. Old volume preserved for rollback.${NC}"
 }
 
@@ -665,6 +674,7 @@ run_container() {
     cleanup_legacy_containers
     cleanup_current_container
     migrate_legacy_volume
+    ensure_volume_ownership
 
     mapfile -t PORT_ARGS < <(port_args)
     mapfile -t DOCKER_PLATFORM_ARGS < <(docker_platform_args)
@@ -808,12 +818,11 @@ backup_data() {
     mapfile -t DOCKER_PLATFORM_ARGS < <(docker_platform_args)
     local backup_file="trishul-snmp-suite-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
     echo "Creating backup: $backup_file"
-    docker run --rm \
+    docker run --rm --user 0 \
         "${DOCKER_PLATFORM_ARGS[@]}" \
-        -v "${VOLUME_NAME}:/data" \
-        -v "${PWD}:/backup" \
+        -v "${VOLUME_NAME}:/data:ro" \
         "$APP_IMAGE" \
-        tar czf "/backup/${backup_file}" -C /data .
+        tar czf - -C /data . > "${backup_file}"
     echo -e "${GREEN}Backup created: ${backup_file}${NC}"
 }
 
@@ -831,15 +840,15 @@ restore_data() {
     stop_container
     ensure_volume
     local backup_dir backup_basename
-    backup_dir="$(cd "$(dirname "$backup_file")" && pwd)"
-    backup_basename="$(basename "$backup_file")"
+    backup_dir="$(cd -- "$(dirname -- "$backup_file")" && pwd)"
+    backup_basename="$(basename -- "$backup_file")"
     echo "Restoring from: $backup_file"
-    docker run --rm \
+    docker run --rm --user 0 \
         "${DOCKER_PLATFORM_ARGS[@]}" \
         -v "${VOLUME_NAME}:/data" \
         -v "${backup_dir}:/backup:ro" \
         "$APP_IMAGE" \
-        sh -c 'find /data -mindepth 1 -delete && tar xzf "/backup/$1" -C /data' _ "$backup_basename"
+        sh -c 'find /data -mindepth 1 -delete && tar xzf "/backup/$1" -C /data && chown -R 10001:10001 /data' _ "$backup_basename"
     echo -e "${GREEN}Data restored${NC}"
     echo -e "${BLUE}Run '$0 up' or '$0 up-local' to restart.${NC}"
 }
