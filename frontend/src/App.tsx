@@ -86,7 +86,7 @@ export const App: React.FC = () => {
         <ErrorBoundary
           key={activeWorkspace}
           title="Workspace Error"
-          onReturnOverview={() => navigate('overview')}
+          onReturnOverview={activeWorkspace !== 'overview' ? () => navigate('overview') : undefined}
         >
           <Suspense fallback={<WorkspaceFallback />}>{renderWorkspace()}</Suspense>
         </ErrorBoundary>

@@ -1,8 +1,9 @@
 import React from 'react';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkbenchProvider, useWorkbench } from './WorkbenchContext';
 import { telemetryStore } from './telemetryStore';
+import { setStoredSession } from '../lib/api';
 
 describe('WorkbenchContext confirm() & telemetry isolation', () => {
   beforeEach(() => {
@@ -134,5 +135,145 @@ describe('WorkbenchContext confirm() & telemetry isolation', () => {
     });
 
     expect(renderCount).toBe(baselineRenders);
+  });
+
+  it('ignores stale CLOSING WebSocket events after a newer socket is opened on reconnect', async () => {
+    setStoredSession('test-token', 'admin');
+
+    class MockWebSocket {
+      static CONNECTING = 0;
+      static OPEN = 1;
+      static CLOSING = 2;
+      static CLOSED = 3;
+      static instances: MockWebSocket[] = [];
+      readyState = MockWebSocket.CONNECTING;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onclose: ((ev: { code: number }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      url: string;
+      constructor(url: string) {
+        this.url = url;
+        MockWebSocket.instances.push(this);
+      }
+      send = vi.fn();
+      close = vi.fn(() => {
+        this.readyState = MockWebSocket.CLOSING;
+      });
+    }
+
+    const origWs = globalThis.WebSocket;
+    vi.stubGlobal('WebSocket', MockWebSocket as unknown as typeof WebSocket);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/settings/check')) {
+        return new Response(JSON.stringify({ status: 'authenticated', user: 'admin' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    try {
+      render(
+        <WorkbenchProvider>
+          <div>WS Harness</div>
+        </WorkbenchProvider>
+      );
+
+      await waitFor(() => {
+        expect(MockWebSocket.instances.length).toBe(1);
+      });
+      const staleSocket = MockWebSocket.instances[0];
+      staleSocket.readyState = MockWebSocket.CLOSING;
+
+      // Trigger online event while first socket is CLOSING -> creates newer socket
+      act(() => {
+        window.dispatchEvent(new Event('online'));
+      });
+
+      expect(MockWebSocket.instances.length).toBe(2);
+      const liveSocket = MockWebSocket.instances[1];
+
+      act(() => {
+        liveSocket.readyState = MockWebSocket.OPEN;
+        liveSocket.onopen?.();
+      });
+      expect(telemetryStore.getSnapshot().wsStatus).toBe('online');
+
+      // Stale socket emits onerror and onclose after liveSocket is already online
+      act(() => {
+        staleSocket.onerror?.();
+        staleSocket.onclose?.({ code: 1006 });
+      });
+
+      // Live socket status must remain online and no third socket should be spawned
+      expect(telemetryStore.getSnapshot().wsStatus).toBe('online');
+      expect(MockWebSocket.instances.length).toBe(2);
+    } finally {
+      vi.stubGlobal('WebSocket', origWs);
+    }
+  });
+
+  it('prevents an in-flight refreshLiveState() poll from repopulating telemetry after logout', async () => {
+    let ctxRef: ReturnType<typeof useWorkbench> | null = null;
+    const Harness: React.FC = () => {
+      ctxRef = useWorkbench();
+      return null;
+    };
+
+    let resolveSimStatus!: (res: Response) => void;
+    const simStatusPromise = new Promise<Response>((resolve) => {
+      resolveSimStatus = resolve;
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/api/simulator/status')) {
+        return simStatusPromise;
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    render(
+      <WorkbenchProvider>
+        <Harness />
+      </WorkbenchProvider>
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Start in-flight refreshLiveState()
+    let refreshPromise!: Promise<void>;
+    act(() => {
+      refreshPromise = ctxRef!.refreshLiveState();
+    });
+
+    // Logout clears telemetry state while refreshLiveState is still in flight
+    await act(async () => {
+      await ctxRef!.logout();
+    });
+
+    // Now resolve the stale in-flight simulator status response
+    await act(async () => {
+      resolveSimStatus(
+        new Response(JSON.stringify({ running: true, port: 1161, community: 'public' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+      await refreshPromise;
+    });
+
+    expect(telemetryStore.getSnapshot().simulatorStatus).toBeNull();
   });
 });
