@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from collections import OrderedDict
+import heapq
+import threading
 from typing import Any
 
 from trishul_snmp import MibBundle
@@ -17,6 +20,53 @@ from app.services.mib_metadata import (
     enum_values,
     input_type_for_syntax,
 )
+
+_OID_INDEX_CACHE_MAX = 4
+_OID_INDEX_LOCK = threading.Lock()
+_OID_INDEX_CACHE: OrderedDict[int, tuple[MibBundle, dict[tuple[int, ...], list[MibNode]], dict[tuple[int, ...], int]]] = OrderedDict()
+
+
+def _get_bundle_oid_index(
+    bundle: MibBundle,
+) -> tuple[dict[tuple[int, ...], list[MibNode]], dict[tuple[int, ...], int]]:
+    """Return cached (children_by_parent, descendant_count) for a bundle."""
+    bundle_id = id(bundle)
+    with _OID_INDEX_LOCK:
+        cached = _OID_INDEX_CACHE.get(bundle_id)
+        if cached is not None and cached[0] is bundle:
+            _OID_INDEX_CACHE.move_to_end(bundle_id)
+            return cached[1], cached[2]
+
+    all_nodes: list[MibNode] = list(bundle.iter_objects())
+    all_nodes.extend(bundle.iter_notifications())
+    children_by_parent, descendant_count = _build_oid_index_for_nodes(all_nodes)
+
+    with _OID_INDEX_LOCK:
+        _OID_INDEX_CACHE[bundle_id] = (bundle, children_by_parent, descendant_count)
+        _OID_INDEX_CACHE.move_to_end(bundle_id)
+        while len(_OID_INDEX_CACHE) > _OID_INDEX_CACHE_MAX:
+            _OID_INDEX_CACHE.popitem(last=False)
+
+    return children_by_parent, descendant_count
+
+
+def _build_oid_index_for_nodes(
+    nodes: list[MibNode],
+) -> tuple[dict[tuple[int, ...], list[MibNode]], dict[tuple[int, ...], int]]:
+    children_by_parent: dict[tuple[int, ...], list[MibNode]] = {}
+    descendant_count: dict[tuple[int, ...], int] = {}
+    for node in nodes:
+        oid = node.oid
+        if not oid:
+            continue
+        parent = oid[:-1]
+        children_by_parent.setdefault(parent, []).append(node)
+        for prefix_len in range(1, len(oid)):
+            prefix = oid[:prefix_len]
+            descendant_count[prefix] = descendant_count.get(prefix, 0) + 1
+    for siblings in children_by_parent.values():
+        siblings.sort(key=lambda n: n.oid)
+    return children_by_parent, descendant_count
 
 
 def _normalize_optional_filter(value: str | None) -> str | None:
@@ -242,34 +292,30 @@ def get_oid_tree(
         "module": "", "type": "", "entry_type": "object",
     }
 
-    # Collect direct children (one level below root)
-    all_nodes = list(bundle.iter_objects(module=module))
-    all_nodes += list(bundle.iter_notifications(module=module))
-    if type_filter:
-        all_nodes = [n for n in all_nodes if _ui_type(n) == type_filter]
+    if module is None and type_filter is None:
+        children_by_parent, descendant_count = _get_bundle_oid_index(bundle)
+    else:
+        all_nodes = list(bundle.iter_objects(module=module))
+        all_nodes += list(bundle.iter_notifications(module=module))
+        if type_filter:
+            all_nodes = [n for n in all_nodes if _ui_type(n) == type_filter]
+        children_by_parent, descendant_count = _build_oid_index_for_nodes(all_nodes)
 
-    prefix_len = len(root_tuple)
-    # BRW-03: one pass over the node set. Direct children become records;
-    # deeper nodes mark their child-level ancestor so has_children is a set
-    # lookup instead of a re-scan of every node per child.
-    children: list[MibNode] = []
-    parents_with_descendants: set[tuple] = set()
-    descendants = 0
-    for n in all_nodes:
-        if n.oid[:prefix_len] != root_tuple or len(n.oid) <= prefix_len:
-            continue
-        descendants += 1
-        if len(n.oid) > prefix_len + 1:
-            parents_with_descendants.add(n.oid[: prefix_len + 1])
-            continue
-        children.append(n)
+    effective_depth = max(1, min(int(depth or 1), 16))
 
-    child_records = []
-    for n in children:
-        record = _node_to_record(n, bundle=bundle)
-        record["has_children"] = n.oid in parents_with_descendants
-        child_records.append(record)
-    child_records.sort(key=lambda r: r["oid"])
+    def _build_level(parent_tuple: tuple[int, ...], remaining_depth: int) -> list[dict[str, Any]]:
+        records: list[dict[str, Any]] = []
+        for n in children_by_parent.get(parent_tuple, ()):
+            record = _node_to_record(n, bundle=bundle)
+            has_kids = descendant_count.get(n.oid, 0) > 0
+            record["has_children"] = has_kids
+            if remaining_depth > 1 and has_kids:
+                record["children"] = _build_level(n.oid, remaining_depth - 1)
+            records.append(record)
+        return records
+
+    child_records = _build_level(root_tuple, effective_depth)
+    descendants = descendant_count.get(root_tuple, 0)
 
     return {
         "root": root_record,
@@ -293,8 +339,8 @@ _UI_TYPE_TO_OBJECT_TYPES: dict[str, tuple[str, ...]] = {
 }
 
 
-def _node_matches_query(node: MibNode, needle: str) -> bool:
-    """Case-insensitive match over name, full_name, module, and description.
+def _node_matches_query(node: MibNode, needle: str, *, oid_needle: str | None = None) -> bool:
+    """Case-insensitive match over name, full_name, module, OID, and description.
 
     ``full_name`` matching makes symbolic queries like ``IF-MIB::linkDown``
     resolve directly to the notification instead of only hitting descriptions
@@ -307,12 +353,14 @@ def _node_matches_query(node: MibNode, needle: str) -> bool:
         return True
     if needle in (node.module or "").lower():
         return True
+    if oid_needle and node.oid and oid_needle in oid_to_string(node.oid):
+        return True
     description = node.description
     return bool(description) and needle in description.lower()
 
 
 def search_rank(node: MibNode, needle: str) -> tuple[int, str, str]:
-    """Order search matches: exact full_name > exact name > name prefix > substring.
+    """Order search matches: exact full_name/OID > exact name > name prefix > substring.
 
     Shared by the browser search (objects + notifications) and the
     ``/api/mibs/objects`` picker catalog (B-1/B-2). Ties break on
@@ -320,9 +368,10 @@ def search_rank(node: MibNode, needle: str) -> tuple[int, str, str]:
     """
     name = (node.name or "").lower()
     full_name = f"{node.module}::{node.name}".lower()
+    oid_needle = needle.lstrip(".")
     if full_name == needle:
         rank = 0
-    elif name == needle:
+    elif name == needle or (oid_needle and node.oid and oid_to_string(node.oid) == oid_needle):
         rank = 1
     elif name.startswith(needle):
         rank = 2
@@ -360,31 +409,37 @@ def search_bundle(
     needle = query.strip().lower()
     if not needle:
         return {"results": [], "count": 0}
+    oid_candidate = needle.lstrip(".")
+    oid_needle = (
+        oid_candidate
+        if oid_candidate and all(ch.isdigit() or ch == "." for ch in oid_candidate)
+        else None
+    )
 
     # B-2: search objects AND notifications in one pass — the browser's
     # search placeholder promises "Matching objects, notifications, and
-    # descriptions." Both are ranked together and capped at *limit*.
-    matches: list[MibNode] = []
-    for mod_name, mod_record in bundle.modules.items():
-        if module is not None and mod_name != module:
-            continue
-        for node in mod_record.objects.values():
-            if accepted_types is not None and node.object_type not in accepted_types:
+    # descriptions." Both are ranked together and capped at *limit* via heapq.
+    def _matching_nodes():
+        for mod_name, mod_record in bundle.modules.items():
+            if module is not None and mod_name != module:
                 continue
-            if post_filter_type is not None and _ui_type(node) != post_filter_type:
-                continue
-            if _node_matches_query(node, needle):
-                matches.append(node)
-        for node in mod_record.notifications.values():
-            if accepted_types is not None and node.object_type not in accepted_types:
-                continue
-            if post_filter_type is not None and _ui_type(node) != post_filter_type:
-                continue
-            if _node_matches_query(node, needle):
-                matches.append(node)
+            for node in mod_record.objects.values():
+                if accepted_types is not None and node.object_type not in accepted_types:
+                    continue
+                if post_filter_type is not None and _ui_type(node) != post_filter_type:
+                    continue
+                if _node_matches_query(node, needle, oid_needle=oid_needle):
+                    yield node
+            for node in mod_record.notifications.values():
+                if accepted_types is not None and node.object_type not in accepted_types:
+                    continue
+                if post_filter_type is not None and _ui_type(node) != post_filter_type:
+                    continue
+                if _node_matches_query(node, needle, oid_needle=oid_needle):
+                    yield node
 
-    matches.sort(key=lambda n: search_rank(n, needle))
-    results = [_node_to_record(n, bundle=bundle) for n in matches[:limit]]
+    top_matches = heapq.nsmallest(limit, _matching_nodes(), key=lambda n: search_rank(n, needle))
+    results = [_node_to_record(n, bundle=bundle) for n in top_matches]
     return {"results": results, "count": len(results)}
 
 

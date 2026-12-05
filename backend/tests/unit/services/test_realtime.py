@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
@@ -18,21 +19,23 @@ def test_websocket_manager_handles_disconnects_invalid_tokens_and_send_failures(
             self.fail_send = fail_send
             self.fail_close = fail_close
             self.accepted = False
-            self.sent_json: list[dict[str, object]] = []
+            self.sent_text: list[str] = []
             self.closed: list[tuple[int, str]] = []
 
         async def accept(self) -> None:
             self.accepted = True
 
-        async def send_json(self, payload: dict[str, object]) -> None:
+        async def send_text(self, payload: str) -> None:
             if self.fail_send:
                 raise RuntimeError("send failed")
-            self.sent_json.append(payload)
+            self.sent_text.append(payload)
 
         async def close(self, code: int = 4001, reason: str = "") -> None:
             self.closed.append((code, reason))
             if self.fail_close:
                 raise RuntimeError("close failed")
+
+    validate_calls: list[str] = []
 
     class StubSessionService:
         def __init__(self, _settings=None) -> None:
@@ -40,6 +43,7 @@ def test_websocket_manager_handles_disconnects_invalid_tokens_and_send_failures(
 
         def validate_token(self, token, *, touch=False):
             del touch
+            validate_calls.append(token)
             if token == "good":
                 return True, "admin", None
             return False, None, "Session expired"
@@ -71,14 +75,45 @@ def test_websocket_manager_handles_disconnects_invalid_tokens_and_send_failures(
     assert broadcast_fail.accepted is True
     assert close_fail.accepted is True
 
-    assert direct_fail.sent_json == []
+    # Deduplicated token validation: 3 sockets share "good", 1 has "invalid" -> only 2 checks.
+    assert sorted(validate_calls) == ["good", "invalid"]
+
+    assert direct_fail.sent_text == []
     assert direct_fail.closed == []
     assert invalid.closed == [(4001, "Unauthorized")]
-    assert broadcast_fail.closed == [(4001, "Unauthorized")]
+    assert broadcast_fail.closed == [(1011, "Send failed")]
     assert close_fail.closed == [(4001, "Logged out")]
-    assert good.sent_json == [{"type": "status"}]
+    assert [json.loads(item) for item in good.sent_text] == [{"type": "status"}]
     assert good.closed == [(4001, "Logged out")]
-    assert manager._connections == []
+    assert manager._connections == {}
+
+
+def test_websocket_manager_shutdown_closes_all_connections(monkeypatch):
+    from app.services import realtime
+
+    class DummyWebSocket:
+        def __init__(self) -> None:
+            self.closed: list[tuple[int, str]] = []
+
+        async def accept(self) -> None:
+            pass
+
+        async def close(self, code: int = 1001, reason: str = "") -> None:
+            self.closed.append((code, reason))
+
+    manager = realtime.WebSocketManager()
+    ws1, ws2 = DummyWebSocket(), DummyWebSocket()
+
+    async def exercise() -> None:
+        await manager.connect(ws1, token="t1")
+        await manager.connect(ws2, token="t2")
+        await manager.shutdown()
+
+    asyncio.run(exercise())
+
+    assert ws1.closed == [(1001, "Server shutting down")]
+    assert ws2.closed == [(1001, "Server shutting down")]
+    assert manager._connections == {}
 
 
 def test_realtime_builders_and_broadcast_wrappers_emit_expected_payloads(
@@ -93,16 +128,19 @@ def test_realtime_builders_and_broadcast_wrappers_emit_expected_payloads(
         captured.append((payload, settings))
 
     class StubRuntime:
+        async def get_responder_status(self):
+            return {
+                "running": True,
+                "port": 1061,
+                "communities": ["public"],
+                "configured_object_count": 0,
+                "request_count": 9,
+                "last_activity": None,
+            }
+
         async def get_state(self):
             return {
-                "responder": {
-                    "running": True,
-                    "port": 1061,
-                    "communities": ["public"],
-                    "configured_object_count": 0,
-                    "request_count": 9,
-                    "last_activity": None,
-                },
+                "responder": await self.get_responder_status(),
                 "notifications": {"listener": {"running": False, "port": 1162, "communities": ["public"]}},
                 "active_bundle": None,
             }
@@ -201,6 +239,29 @@ def test_realtime_schedule_closes_without_loop_and_logs_failed_tasks(monkeypatch
     assert messages == ["Realtime demo task failed"]
 
 
+def test_realtime_schedule_stats_broadcast_coalesces(monkeypatch):
+    from app.services import realtime
+
+    calls: list[object] = []
+
+    async def fake_broadcast_stats(*, settings=None):
+        calls.append(settings)
+
+    monkeypatch.setattr(realtime, "STATS_BROADCAST_DEBOUNCE_SECONDS", 0.02)
+    monkeypatch.setattr(realtime, "broadcast_stats", fake_broadcast_stats)
+
+    async def exercise() -> None:
+        marker1 = object()
+        marker2 = object()
+        realtime.schedule_stats_broadcast(settings=marker1)
+        realtime.schedule_stats_broadcast(settings=marker2)
+        realtime.schedule_stats_broadcast(settings=marker2)
+        await asyncio.sleep(0.06)
+        assert calls == [marker2]
+
+    asyncio.run(exercise())
+
+
 def test_realtime_schedule_tolerates_close_failures_and_wrapper_helpers(monkeypatch):
     from app.services import realtime
 
@@ -242,10 +303,10 @@ def test_broadcast_reauth_required_sends_event_then_closes_connections(monkeypat
 
     ws1, ws2 = FakeWebSocket(), FakeWebSocket()
     manager = realtime.WebSocketManager()
-    manager._connections = [
-        realtime.ManagedConnection(websocket=ws1, token="token-a"),
-        realtime.ManagedConnection(websocket=ws2, token="token-b"),
-    ]
+    manager._connections = {
+        ws1: realtime.ManagedConnection(websocket=ws1, token="token-a"),
+        ws2: realtime.ManagedConnection(websocket=ws2, token="token-b"),
+    }
     monkeypatch.setattr(realtime, "ws_manager", manager)
 
     asyncio.run(realtime.broadcast_reauth_required())
@@ -255,7 +316,7 @@ def test_broadcast_reauth_required_sends_event_then_closes_connections(monkeypat
     assert ws2.sent == [expected_event]
     assert ws1.closed == [(4001, "Session invalidated")]
     assert ws2.closed == [(4001, "Session invalidated")]
-    assert manager._connections == []
+    assert manager._connections == {}
 
 
 def test_broadcast_reauth_required_is_noop_without_connections(monkeypatch):
@@ -265,7 +326,7 @@ def test_broadcast_reauth_required_is_noop_without_connections(monkeypatch):
     monkeypatch.setattr(realtime, "ws_manager", manager)
 
     asyncio.run(realtime.broadcast_reauth_required())
-    assert manager._connections == []
+    assert manager._connections == {}
 
 
 def test_broadcast_reauth_required_survives_broken_connection(monkeypatch):
@@ -284,11 +345,11 @@ def test_broadcast_reauth_required_survives_broken_connection(monkeypatch):
 
     ws = BrokenWebSocket()
     manager = realtime.WebSocketManager()
-    manager._connections = [realtime.ManagedConnection(websocket=ws, token="token-a")]
+    manager._connections = {ws: realtime.ManagedConnection(websocket=ws, token="token-a")}
     monkeypatch.setattr(realtime, "ws_manager", manager)
 
     asyncio.run(realtime.broadcast_reauth_required())
 
     # The send failure is swallowed; the connection is still torn down.
     assert ws.closed == [(4001, "Session invalidated")]
-    assert manager._connections == []
+    assert manager._connections == {}

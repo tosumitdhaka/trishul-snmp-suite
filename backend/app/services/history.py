@@ -5,7 +5,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import delete, false, func, or_, select, text
+import sqlalchemy as sa
+from sqlalchemy import delete, func, or_, select, text
 
 from app.core.config import Settings, get_settings
 from app.db.session import create_session_factory
@@ -129,6 +130,49 @@ class EventHistoryService:
             session.refresh(row)
             return self._decorate_event(row)
 
+    def count_by_direction(self) -> dict[str, int]:
+        counts = {direction: 0 for direction in _ALLOWED_DIRECTIONS}
+        with self.session_factory() as session:
+            rows = session.execute(
+                select(NotificationEvent.direction, func.count(NotificationEvent.id))
+                .group_by(NotificationEvent.direction)
+            ).all()
+            for direction, count in rows:
+                if direction is not None:
+                    counts[str(direction)] = int(count or 0)
+        return counts
+
+    def prune_old_events(self, max_rows: int) -> int:
+        if max_rows < 0:
+            raise EventHistoryServiceError("max_rows cannot be negative.")
+        if max_rows == 0:
+            return int(self.clear_events()["deleted"])
+
+        with self.session_factory() as session:
+            keep_subquery = (
+                select(NotificationEvent.id)
+                .order_by(NotificationEvent.recorded_at.desc(), NotificationEvent.id.desc())
+                .limit(max_rows)
+            )
+            stale_ids_subquery = select(NotificationEvent.id).where(
+                NotificationEvent.id.not_in(keep_subquery)
+            )
+            session.execute(
+                text(
+                    "DELETE FROM notification_event_search "
+                    "WHERE CAST(event_id AS INTEGER) NOT IN ("
+                    "  SELECT id FROM notification_events "
+                    "  ORDER BY recorded_at DESC, id DESC LIMIT :max_rows"
+                    ")"
+                ),
+                {"max_rows": max_rows},
+            )
+            result = session.execute(
+                delete(NotificationEvent).where(NotificationEvent.id.in_(stale_ids_subquery))
+            )
+            session.commit()
+            return int(result.rowcount or 0)
+
     def list_events(
         self,
         *,
@@ -190,17 +234,30 @@ class EventHistoryService:
             if recorded_to is not None:
                 stmt = stmt.where(NotificationEvent.recorded_at <= recorded_to)
             if normalized_query:
-                matched_ids = self._search_event_ids(session, normalized_query)
                 pattern = f"%{normalized_query}%"
-                match_filter = or_(
+                match_clauses = [
                     NotificationEvent.notification_name.ilike(pattern),
                     NotificationEvent.notification_oid.ilike(pattern),
                     NotificationEvent.community.ilike(pattern),
                     NotificationEvent.source_host.ilike(pattern),
                     NotificationEvent.target_host.ilike(pattern),
-                    NotificationEvent.id.in_(matched_ids) if matched_ids else false(),
-                )
-                stmt = stmt.where(match_filter)
+                ]
+                fts_query = self._fts_query(normalized_query)
+                if fts_query:
+                    fts_subquery = (
+                        text(
+                            "SELECT CAST(event_id AS INTEGER) AS event_id "
+                            "FROM notification_event_search "
+                            "WHERE notification_event_search MATCH :fts_query"
+                        )
+                        .bindparams(fts_query=fts_query)
+                        .columns(sa.column("event_id", sa.Integer))
+                        .subquery()
+                    )
+                    match_clauses.append(
+                        NotificationEvent.id.in_(select(fts_subquery.c.event_id))
+                    )
+                stmt = stmt.where(or_(*match_clauses))
 
             total = session.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0
             rows = session.scalars(stmt.limit(limit).offset(offset)).all()
@@ -230,22 +287,6 @@ class EventHistoryService:
             payload["event"] = self._decorate_event(row)
             payload["payload_hex"] = row.payload_hex
             return payload
-
-    def _search_event_ids(self, session, query: str) -> list[int]:
-        fts_query = self._fts_query(query)
-        if not fts_query:
-            return []
-        rows = session.execute(
-            text(
-                """
-                SELECT DISTINCT CAST(event_id AS INTEGER)
-                FROM notification_event_search
-                WHERE notification_event_search MATCH :query
-                """
-            ),
-            {"query": fts_query},
-        ).scalars()
-        return [int(value) for value in rows if value is not None]
 
     def _event_summary(self, row: NotificationEvent) -> dict[str, Any]:
         event = row.event_json or {}

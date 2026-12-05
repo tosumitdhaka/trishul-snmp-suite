@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import MagicMock
 
 import pytest
@@ -7,36 +8,37 @@ import pytest
 pytestmark = pytest.mark.unit
 
 
-@pytest.mark.asyncio
-async def test_get_stats_prefers_runtime_configured_object_count(isolated_db, monkeypatch):
+def test_get_stats_prefers_runtime_configured_object_count(isolated_db, monkeypatch):
     import app.services.runtime as runtime_module
     from app.services import stats_service
     from app.services.history import EventHistoryService
     from app.services.state_store import StateStore
 
     class StubRuntime:
-        async def get_state(self):
+        def __init__(self) -> None:
+            self.responder_status_calls = 0
+
+        async def get_responder_status(self):
+            self.responder_status_calls += 1
             return {
-                "responder": {
-                    "running": False,
-                    "configured_object_count": 5,
-                    "request_count": 7,
-                },
-                "notifications": {
-                    "listener": {"running": False},
-                },
-                "active_bundle": None,
+                "running": False,
+                "configured_object_count": 5,
+                "request_count": 7,
             }
 
-    monkeypatch.setattr(runtime_module, "_runtime_service", StubRuntime(), raising=False)
-    monkeypatch.setattr(runtime_module, "get_runtime_service", lambda: StubRuntime())
+    stub_runtime = StubRuntime()
+    monkeypatch.setattr(runtime_module, "_runtime_service", stub_runtime, raising=False)
+    monkeypatch.setattr(runtime_module, "get_runtime_service", lambda: stub_runtime)
 
-    stats = await stats_service.get_stats(
-        state=StateStore(isolated_db["session_factory"]),
-        history_service=EventHistoryService(isolated_db["settings"]),
-        runtime_service=StubRuntime(),
+    stats = asyncio.run(
+        stats_service.get_stats(
+            state=StateStore(isolated_db["session_factory"]),
+            history_service=EventHistoryService(isolated_db["settings"]),
+            runtime_service=stub_runtime,
+        )
     )
 
+    assert stub_runtime.responder_status_calls == 1
     assert stats["simulator"]["oids_loaded"] == 5
     assert stats["simulator"]["snmp_requests_served"] == 7
     assert stats["mibs"]["upload_count"] == 0
@@ -45,25 +47,18 @@ async def test_get_stats_prefers_runtime_configured_object_count(isolated_db, mo
     assert "runtime" not in stats
 
 
-@pytest.mark.asyncio
-async def test_get_stats_falls_back_to_active_bundle_object_count(isolated_db):
+def test_get_stats_falls_back_to_active_bundle_object_count(isolated_db):
     from app.services import stats_service
     from app.services.bundle_state import set_bundle
     from app.services.history import EventHistoryService
     from app.services.state_store import StateStore
 
     class StubRuntime:
-        async def get_state(self):
+        async def get_responder_status(self):
             return {
-                "responder": {
-                    "running": False,
-                    "configured_object_count": None,
-                    "request_count": 0,
-                },
-                "notifications": {
-                    "listener": {"running": False},
-                },
-                "active_bundle": None,
+                "running": False,
+                "configured_object_count": None,
+                "request_count": 0,
             }
 
     mock_bundle = MagicMock()
@@ -72,18 +67,19 @@ async def test_get_stats_falls_back_to_active_bundle_object_count(isolated_db):
     mock_bundle.modules = {"TEST-MIB": mock_module}
     set_bundle(mock_bundle)
 
-    stats = await stats_service.get_stats(
-        state=StateStore(isolated_db["session_factory"]),
-        history_service=EventHistoryService(isolated_db["settings"]),
-        runtime_service=StubRuntime(),
+    stats = asyncio.run(
+        stats_service.get_stats(
+            state=StateStore(isolated_db["session_factory"]),
+            history_service=EventHistoryService(isolated_db["settings"]),
+            runtime_service=StubRuntime(),
+        )
     )
 
     assert stats["simulator"]["oids_loaded"] == 3
     assert stats["simulator"]["snmp_requests_served"] == 0
 
 
-@pytest.mark.asyncio
-async def test_get_stats_counts_uploaded_mib_sources(isolated_db):
+def test_get_stats_counts_uploaded_mib_sources(isolated_db):
     from app.services import stats_service
     from app.services.history import EventHistoryService
     from app.services.state_store import StateStore
@@ -98,31 +94,26 @@ async def test_get_stats_counts_uploaded_mib_sources(isolated_db):
     )
 
     class StubRuntime:
-        async def get_state(self):
+        async def get_responder_status(self):
             return {
-                "responder": {
-                    "running": False,
-                    "configured_object_count": 0,
-                    "request_count": 0,
-                },
-                "notifications": {
-                    "listener": {"running": False},
-                },
-                "active_bundle": None,
+                "running": False,
+                "configured_object_count": 0,
+                "request_count": 0,
             }
 
-    stats = await stats_service.get_stats(
-        state=StateStore(isolated_db["session_factory"]),
-        history_service=EventHistoryService(settings),
-        runtime_service=StubRuntime(),
-        settings=settings,
+    stats = asyncio.run(
+        stats_service.get_stats(
+            state=StateStore(isolated_db["session_factory"]),
+            history_service=EventHistoryService(settings),
+            runtime_service=StubRuntime(),
+            settings=settings,
+        )
     )
 
     assert stats["mibs"]["upload_count"] == 1
 
 
-@pytest.mark.asyncio
-async def test_reset_stats_clears_runtime_and_history(isolated_db):
+def test_reset_stats_clears_runtime_and_history(isolated_db):
     from app.services import stats_service
     from app.services.state_store import (
         StateStore,
@@ -155,10 +146,12 @@ async def test_reset_stats_clears_runtime_and_history(isolated_db):
     runtime_service = StubRuntime()
     history_service = StubHistory()
 
-    result = await stats_service.reset_stats(
-        state=state,
-        history_service=history_service,
-        runtime_service=runtime_service,
+    result = asyncio.run(
+        stats_service.reset_stats(
+            state=state,
+            history_service=history_service,
+            runtime_service=runtime_service,
+        )
     )
 
     assert result == {"status": "reset"}
@@ -169,14 +162,8 @@ async def test_reset_stats_clears_runtime_and_history(isolated_db):
     assert history_service.clear_calls == 1
 
 
-@pytest.mark.asyncio
-async def test_reset_stats_clears_recorded_received_events(isolated_db):
-    """Reset Stats must empty the event store the traps page polls (RCV-03).
-
-    The traps page treats GET /api/traps/ as authoritative; after a stats
-    reset it must find zero received events, otherwise its cached copy would
-    disagree with the DB and deleted traps would resurrect on the next poll.
-    """
+def test_reset_stats_clears_recorded_received_events(isolated_db):
+    """Reset Stats must empty the event store the traps page polls (RCV-03)."""
     from app.services import stats_service
     from app.services.history import EventHistoryService
     from app.services.state_store import StateStore
@@ -185,17 +172,19 @@ async def test_reset_stats_clears_recorded_received_events(isolated_db):
     history.record_event(direction="received", pdu_type="trap", event={"varbinds": []})
     history.record_event(direction="received", pdu_type="trap", event={"varbinds": []})
 
-    assert history.list_events(direction="received", limit=10)["total"] == 2
+    assert history.count_by_direction()["received"] == 2
 
     class StubRuntime:
         async def reset_responder_counters(self):
             return {"status": "reset"}
 
-    result = await stats_service.reset_stats(
-        state=StateStore(isolated_db["session_factory"]),
-        history_service=history,
-        runtime_service=StubRuntime(),
+    result = asyncio.run(
+        stats_service.reset_stats(
+            state=StateStore(isolated_db["session_factory"]),
+            history_service=history,
+            runtime_service=StubRuntime(),
+        )
     )
 
     assert result == {"status": "reset"}
-    assert history.list_events(direction="received", limit=10)["total"] == 0
+    assert history.count_by_direction()["received"] == 0

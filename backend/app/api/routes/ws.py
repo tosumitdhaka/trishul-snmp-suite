@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+import os
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -10,13 +13,52 @@ from app.services.session import SessionService
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
+_DEFAULT_ALLOWED_ORIGINS = "http://localhost:8980,http://localhost:8000,http://localhost:5173"
+
+
+def _allowed_origins() -> set[str]:
+    return {
+        origin.strip().rstrip("/")
+        for origin in os.getenv("ALLOWED_ORIGINS", _DEFAULT_ALLOWED_ORIGINS).split(",")
+        if origin.strip()
+    }
+
+
+def _origin_allowed(websocket: WebSocket) -> bool:
+    headers = getattr(websocket, "headers", None)
+    if not headers:
+        return True
+    origin = headers.get("origin")
+    if not origin:
+        return True
+    normalized_origin = origin.strip().rstrip("/")
+    allowed = _allowed_origins()
+    if "*" in allowed or normalized_origin in allowed:
+        return True
+    host_header = headers.get("host")
+    if host_header:
+        parsed = urlparse(normalized_origin)
+        if parsed.netloc and parsed.netloc.lower() == host_header.strip().lower():
+            return True
+    return False
+
 
 @router.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
+    if not _origin_allowed(websocket):
+        await websocket.close(code=1008, reason="Origin not allowed")
+        return
+
     token = websocket.query_params.get("token")
     session_service = SessionService()
-    valid, _username, reason = session_service.validate_token(token, touch=True)
+    valid, _username, reason = await asyncio.to_thread(
+        session_service.validate_token,
+        token,
+        touch=True,
+    )
     if not valid:
+        if hasattr(websocket, "accept"):
+            await websocket.accept()
         await websocket.close(code=4001, reason=reason or "Unauthorized")
         return
 
@@ -27,7 +69,11 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
         while True:
             payload = await websocket.receive_text()
-            valid, _username, reason = session_service.validate_token(token, touch=True)
+            valid, _username, reason = await asyncio.to_thread(
+                session_service.validate_token,
+                token,
+                touch=True,
+            )
             if not valid:
                 await websocket.close(code=4001, reason=reason or "Unauthorized")
                 ws_manager.disconnect(websocket)

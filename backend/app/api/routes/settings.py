@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.services.app_settings import (
@@ -10,7 +10,7 @@ from app.services.app_settings import (
     AppSettingsServiceError,
     validate_remote_sources,
 )
-from app.services.realtime import broadcast_reauth_required
+from app.services.realtime import broadcast_reauth_required, ws_manager
 from app.services.session import SessionService, SessionServiceError
 from app.services.state_store import (
     StateStore,
@@ -71,19 +71,31 @@ def _session_http(exc: SessionServiceError):
 
 
 @router.post("/settings/login")
-def login(body: LoginBody) -> dict[str, str]:
+def login(body: LoginBody, request: Request = None) -> dict[str, str]:  # type: ignore[assignment]
+    client_ip = (
+        request.client.host
+        if isinstance(request, Request) and request.client is not None
+        else None
+    )
     try:
-        return _session().login(username=body.username, password=body.password)
+        return _session().login(
+            username=body.username,
+            password=body.password,
+            client_ip=client_ip,
+        )
     except SessionServiceError as exc:
         _session_http(exc)
 
 
 @router.post("/settings/logout")
-def logout(x_auth_token: str | None = Header(default=None)) -> dict[str, str]:
+async def logout(x_auth_token: str | None = Header(default=None)) -> dict[str, str]:
     try:
-        return _session().logout(token=x_auth_token)
+        result = _session().logout(token=x_auth_token)
     except SessionServiceError as exc:
         _session_http(exc)
+    if x_auth_token:
+        await ws_manager.close_sessions_for_token(x_auth_token)
+    return result
 
 
 @router.get("/settings/check")

@@ -1,6 +1,7 @@
 """Bundle lifecycle routes: list, detail, diff, and activate (rollback)."""
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Query
@@ -110,7 +111,7 @@ async def activate_bundle(
     _require_authenticated_user(x_auth_token)
     _settings, _state, bundle_service = _ctx()
     try:
-        result = bundle_service.activate_bundle(bundle_set_id)
+        result = await asyncio.to_thread(bundle_service.activate_bundle, bundle_set_id)
     except BundleServiceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     # The pointer swap changes which catalog every client serves — other

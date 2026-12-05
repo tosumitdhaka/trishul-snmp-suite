@@ -475,3 +475,31 @@ def test_compile_bundle_serializes_concurrent_compiles(isolated_db, monkeypatch)
 
     assert all(item is None for item in outcomes)
     assert state["max_active"] == 1
+
+
+def test_compile_bundle_cleans_up_bundle_dir_and_marks_failed_on_error(isolated_db, monkeypatch):
+    from pathlib import Path
+    from sqlalchemy import select
+    from trishul_smi import MibCompiler
+
+    from app.models import CompileRun
+    from app.services.bundles import BundleCompileRequest, BundleService, BundleServiceError
+
+    service = BundleService(isolated_db["settings"])
+
+    async def exploding_compile(self, *names, **kwargs):
+        del self, names, kwargs
+        raise RuntimeError("unexpected compiler crash")
+
+    monkeypatch.setattr(MibCompiler, "compile", exploding_compile)
+
+    with pytest.raises(BundleServiceError, match="unexpected compiler crash"):
+        service.compile_bundle(BundleCompileRequest(mib_names=["SNMPv2-MIB"]))
+
+    with isolated_db["session_factory"]() as session:
+        run = session.scalars(select(CompileRun).order_by(CompileRun.id.desc())).first()
+        assert run is not None
+        assert run.status == "failed"
+        assert "unexpected compiler crash" in (run.error_text or "")
+        assert run.output_dir is not None
+        assert not Path(run.output_dir).exists()
