@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -14,6 +16,8 @@ from sqlalchemy import text
 
 from app.api.router import router as api_router
 from app.core.config import get_settings
+from app.core.deps import AppContainer
+from app.core.events import get_event_bus
 from app.core.logging import configure_logging, emit_backend_log
 from app.db.migrations import upgrade_database
 from app.db.session import get_engine
@@ -51,8 +55,16 @@ def _request_debug_logging_enabled(settings) -> bool:
     return getattr(logging, str(settings.log_level).upper(), logging.INFO) <= logging.DEBUG
 
 
+def _ensure_internal_packages_on_path() -> None:
+    packages_dir = Path(__file__).resolve().parents[1] / "packages"
+    for pkg_name in ("trishul_mib_manager", "trishul_snmp_lab"):
+        pkg_path = packages_dir / pkg_name
+        if pkg_path.is_dir() and str(pkg_path) not in sys.path:
+            sys.path.insert(0, str(pkg_path))
+
+
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(application: FastAPI):
     settings = get_settings()
     configure_logging(settings, announce=False)
     from app.db.session import create_session_factory
@@ -63,6 +75,36 @@ async def lifespan(_: FastAPI):
         logger.info("Backend log file is available at %s", settings.log_file)
     else:
         logger.info("Backend logging is routed to stdout/stderr.")
+
+    from app.services.runtime import get_runtime_service
+    from app.services.state_store import get_state_store
+
+    state = get_state_store()
+    runtime_service = get_runtime_service()
+    event_bus = get_event_bus()
+    _ensure_internal_packages_on_path()
+    from trishul_mib_manager import InProcessMibProvider, MIB_BUNDLE_ACTIVATED_TOPIC
+
+    mib_provider = InProcessMibProvider()
+    if hasattr(runtime_service, "set_mib_provider"):
+        runtime_service.set_mib_provider(mib_provider)
+    unsubscribe_bundle_activated = (
+        event_bus.subscribe(
+            MIB_BUNDLE_ACTIVATED_TOPIC,
+            runtime_service.on_bundle_activated,
+        )
+        if hasattr(runtime_service, "on_bundle_activated")
+        else None
+    )
+    application.state.mib_provider = mib_provider
+    application.state.container = AppContainer(
+        settings=settings,
+        runtime_service=runtime_service,
+        state_store=state,
+        ws_manager=ws_manager,
+        event_bus=event_bus,
+    )
+
     bundle_service = BundleService(settings)
     try:
         bootstrap_bundle = bundle_service.ensure_bootstrap_bundle()
@@ -80,7 +122,7 @@ async def lifespan(_: FastAPI):
         from trishul_snmp import load_bundle as _load_bundle
         summary = bundle_service.get_effective_bundle_summary()
         if summary:
-            set_bundle(_load_bundle(summary["storage_path"]))
+            set_bundle(_load_bundle(summary["storage_path"]), summary.get("id"))
             logger.info("Loaded MIB bundle into memory: %s", summary["bundle_key"])
     except Exception:
         logger.exception("Failed to load active bundle into memory")
@@ -91,15 +133,12 @@ async def lifespan(_: FastAPI):
     # Auto-start simulator and trap receiver if configured
     try:
         from app.services import simulator_service, traps_service
-        from app.services.runtime import get_runtime_service
         from app.services.state_store import (
-            get_state_store, _AUTO_START_SIMULATOR_KEY, _AUTO_START_TRAP_RECEIVER_KEY,
+            _AUTO_START_SIMULATOR_KEY, _AUTO_START_TRAP_RECEIVER_KEY,
             _SIMULATOR_PORT_KEY, _SIMULATOR_COMMUNITY_KEY,
             _LISTENER_PORT_KEY, _LISTENER_COMMUNITY_KEY, _TRAP_RESOLVE_MIBS_KEY,
         )
-        state = get_state_store()
         snap = state.snapshot()
-        runtime_service = get_runtime_service()
         if snap.get(_AUTO_START_SIMULATOR_KEY):
             port = state.coerce_port(snap.get(_SIMULATOR_PORT_KEY), default=1061)
             community = state.coerce_community(snap.get(_SIMULATOR_COMMUNITY_KEY), default="public")
@@ -122,6 +161,8 @@ async def lifespan(_: FastAPI):
         yield
     finally:
         logger.info("Application shutdown requested.")
+        if unsubscribe_bundle_activated is not None:
+            unsubscribe_bundle_activated()
         shutdown_failed = False
         try:
             await ws_manager.shutdown()

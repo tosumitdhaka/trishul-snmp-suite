@@ -555,7 +555,7 @@ export const SettingsWorkspace: React.FC = () => {
             <div className="font-semibold text-[var(--tui-ink-primary)]">
               {meta?.name || 'Trishul SNMP Suite'}{' '}
               <span className="font-mono text-[11px] text-[var(--tui-ink-muted)]">
-                v{meta?.version || '2.4.0'}
+                v{meta?.version || '2.5.0'}
               </span>
             </div>
             <p className="text-[11px] text-[var(--tui-ink-muted)] leading-relaxed">

@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "trishul-mib-manager"
+version = "0.1.0"
+description = "Embeddable MIB catalog, bundle lifecycle, and browser module for Trishul FCAPS and trishul-snmp-suite."
+requires-python = ">=3.11"
+dependencies = [
+    "trishul-smi==0.6.0",
+    "fastapi>=0.115,<1.0",
+    "sqlalchemy>=2.0,<2.1",
+    "pydantic>=2.0,<3.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["trishul_mib_manager*"]

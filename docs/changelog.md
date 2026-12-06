@@ -4,13 +4,33 @@ All notable changes to Trishul SNMP Suite will be documented in this file.
 
 This file intentionally retains historical `1.x` release entries. Those
 sections are release history, not the operator source of truth for the shipped
-`2.4.0` UI or runtime behavior.
+`2.5.0` UI or runtime behavior.
 
-The current stable release line is `2.4.0`. The entries below `2.4.0` are
+The current stable release line is `2.5.0`. The entries below `2.5.0` are
 historical releases retained for release history.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+---
+
+## [2.5.0] - 2026-12-06
+
+Backend modularization and embeddability release refactoring `trishul-snmp-suite` into two cleanly bounded internal packages (`trishul-mib-manager` and `trishul-snmp-lab`) with injectable auth/DI, PostgreSQL search parity, and configurable frontend API base paths, while preserving 100% standalone backward compatibility and `v2.4.0` runtime performance.
+
+### Added
+- **Embeddable Internal Packages (`trishul-mib-manager` & `trishul-snmp-lab`)**: Extracted `backend/packages/trishul_mib_manager/` (`mount_mib_manager`, `create_mib_manager_router`, `MibManagerModule`) and `backend/packages/trishul_snmp_lab/` (`mount_snmp_lab`, `create_snmp_lab_router`, `SnmpLabModule`), enforced by AST import-boundary contract tests and verified by an external-host embedding smoke test (`test_external_host_embedding.py`) simulating `trishul-fcaps-core` mounting both modules under `/api/apps/mib-manager` and `/api/apps/snmp-lab`.
+- **`MibProvider` Contract & `EventBus` Abstraction**: Defined the formal `MibProvider` protocol (`get_active_bundle`, `resolve`, `get_trap_catalog`) with a zero-overhead `InProcessMibProvider` and lightweight `EventBus` (`InProcessEventBus`) propagating `mib.bundle.activated` events from `BundleService` to `RuntimeService.on_bundle_activated` with clean lifespan subscription/unsubscription.
+- **Injectable Auth (`UserPrincipal`) & `AppContainer` DI**: Replaced duplicated route auth helpers with `UserPrincipal` and a single overrideable `get_current_user` FastAPI dependency (`app.dependency_overrides`), and wired runtime dependencies into `app.state.container` (`AppContainer`).
+- **PostgreSQL Parity & `NotificationSearchAdapter`**: Added dialect-aware `NotificationSearchAdapter` (`SqliteFts5SearchAdapter` for SQLite FTS5 and `PostgresTsvectorSearchAdapter` for PostgreSQL `to_tsvector`/`plainto_tsquery` + GIN), configurable `TRISHUL_DB_SCHEMA` prefixing, and dialect-safe Alembic migrations (`alembic upgrade head`).
+- **Configurable Frontend API Base Paths**: Added `CORE_API_BASE`, `MIB_API_BASE`, and `SNMP_API_BASE` (defaulting to `/api` via `VITE_*_API_BASE` env vars or runtime `setApiBases()`) in `frontend/src/lib/api.ts`.
+
+### Changed
+- **Thin Standalone Assembly (`backend/app/main.py`)**: Wired `InProcessMibProvider` into `RuntimeService.set_mib_provider(...)` and subscribed `runtime_service.on_bundle_activated` to `mib.bundle.activated` on `event_bus` during lifespan startup (with clean unsubscribe on shutdown).
+- **Container Packaging (`Dockerfile`)**: Included `backend/packages/` in the runtime image alongside `backend/app/`.
+
+### Migration
+- Pull or rebuild `2.5.0` and restart the suite. Existing `v2.4.0` SQLite databases (`trishul_v2.sqlite3`), `/api/*` routes, MIB bundles, and `./install-trishul-snmp-suite.sh` remain 100% backward compatible.
 
 ---
 
@@ -602,6 +622,7 @@ Closes the full 151-finding end-to-end review (backend-to-frontend, code-to-UI/U
 
 ---
 
+[2.5.0]: https://github.com/tosumitdhaka/trishul-snmp-suite/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/tosumitdhaka/trishul-snmp-suite/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/tosumitdhaka/trishul-snmp-suite/compare/v2.2.4...v2.3.0
 [2.2.4]: https://github.com/tosumitdhaka/trishul-snmp-suite/compare/v2.2.3...v2.2.4

@@ -5,6 +5,8 @@ import json
 import pytest
 from fastapi import HTTPException
 
+from app.core.deps import get_current_user
+
 pytestmark = pytest.mark.contract
 
 
@@ -30,7 +32,7 @@ def test_bundle_oid_index_route_streams_sidecar_and_404s_when_missing(isolated_d
 
     no_match_request = SimpleNamespace(headers={})
     response = browser_module.bundle_oid_index(
-        bundle_set_id=bundle_set_id, request=no_match_request, x_auth_token=token
+        bundle_set_id=bundle_set_id, request=no_match_request, user=get_current_user(token)
     )
     assert response.media_type == "application/json"
     # BRW-06: the sidecar is immutable per bundle id — served with caching.
@@ -44,14 +46,14 @@ def test_bundle_oid_index_route_streams_sidecar_and_404s_when_missing(isolated_d
     etag = response.headers["ETag"]
     matched_request = SimpleNamespace(headers={"if-none-match": etag})
     refreshed = browser_module.bundle_oid_index(
-        bundle_set_id=bundle_set_id, request=matched_request, x_auth_token=token
+        bundle_set_id=bundle_set_id, request=matched_request, user=get_current_user(token)
     )
     assert refreshed.status_code == 304
     assert not refreshed.body
 
     with pytest.raises(HTTPException) as excinfo:
         browser_module.bundle_oid_index(
-            bundle_set_id=999999, request=no_match_request, x_auth_token=token
+            bundle_set_id=999999, request=no_match_request, user=get_current_user(token)
         )
     assert excinfo.value.status_code == 404
 
@@ -64,7 +66,7 @@ def test_bundle_oid_index_route_streams_sidecar_and_404s_when_missing(isolated_d
 
     with pytest.raises(HTTPException) as excinfo:
         browser_module.bundle_oid_index(
-            bundle_set_id=bundle_set_id, request=no_match_request, x_auth_token=token
+            bundle_set_id=bundle_set_id, request=no_match_request, user=get_current_user(token)
         )
     assert excinfo.value.status_code == 404
 
@@ -79,14 +81,14 @@ def test_browse_modules_reports_active_bundle_id_and_reflects_bundle_switch(isol
     first = bundle_service.compile_bundle(
         BundleCompileRequest(mib_names=["IF-MIB", "SNMPv2-MIB"], activate=True)
     )
-    payload = browser_module.browse_modules(x_auth_token=token)
+    payload = browser_module.browse_modules(user=get_current_user(token))
     assert payload["modules"]
     assert payload["active_bundle_id"] == first["bundle"]["id"]
 
     second = bundle_service.compile_bundle(
         BundleCompileRequest(mib_names=["SNMPv2-MIB"], activate=True)
     )
-    switched = browser_module.browse_modules(x_auth_token=token)
+    switched = browser_module.browse_modules(user=get_current_user(token))
     assert switched["active_bundle_id"] == second["bundle"]["id"]
     assert switched["active_bundle_id"] != first["bundle"]["id"]
 
@@ -97,23 +99,23 @@ def test_browser_routes_return_empty_catalog_shapes_when_no_bundle(isolated_db):
     del isolated_db
 
     token = _login_token()
-    assert browser_module.browse_modules(x_auth_token=token) == {
+    assert browser_module.browse_modules(user=get_current_user(token)) == {
         "modules": [],
         "active_bundle_id": None,
     }
-    assert browser_module.browse_module_tree(x_auth_token=token) == {"modules": [], "count": 0}
+    assert browser_module.browse_module_tree(user=get_current_user(token)) == {"modules": [], "count": 0}
     assert browser_module.browse_oid_tree(
         root_oid="1.3.6.1",
         depth=2,
         module=None,
         type_filter=None,
-        x_auth_token=token,
+        user=get_current_user(token),
     ) == {"root": None, "children": [], "total_descendants": 0}
-    assert browser_module.browse_search(query="sys", x_auth_token=token) == {
+    assert browser_module.browse_search(query="sys", user=get_current_user(token)) == {
         "results": [],
         "count": 0,
     }
-    assert browser_module.browse_node("1.3.6.1", x_auth_token=token) == {
+    assert browser_module.browse_node("1.3.6.1", user=get_current_user(token)) == {
         "node": None,
         "breadcrumb": [],
         "trap_objects": [],
@@ -133,16 +135,16 @@ def test_browse_node_payload_carries_constraint_kinds_for_detail_rendering(isola
 
     # The browser detail panel (BRW-15) renders range/size/enum constraints
     # straight from the node payload — pin that all three kinds arrive.
-    enum_node = browser_module.browse_node("IF-MIB::ifAdminStatus", module=None, x_auth_token=token)["node"]
+    enum_node = browser_module.browse_node("IF-MIB::ifAdminStatus", module=None, user=get_current_user(token))["node"]
     assert enum_node["constraints"] == {
         "kind": "enum",
         "data": [["up", 1], ["down", 2], ["testing", 3]],
     }
 
-    size_node = browser_module.browse_node("SNMPv2-MIB::sysLocation", module=None, x_auth_token=token)["node"]
+    size_node = browser_module.browse_node("SNMPv2-MIB::sysLocation", module=None, user=get_current_user(token))["node"]
     assert size_node["constraints"] == {"kind": "size", "data": [[0, 255]]}
 
-    range_node = browser_module.browse_node("SNMPv2-MIB::sysServices", module=None, x_auth_token=token)["node"]
+    range_node = browser_module.browse_node("SNMPv2-MIB::sysServices", module=None, user=get_current_user(token))["node"]
     assert range_node["constraints"] == {"kind": "range", "data": [[0, 127]]}
 
 
@@ -155,7 +157,7 @@ def test_bundle_summary_route_reports_manifest_state_without_status_scan(isolate
         BundleCompileRequest(mib_names=["IF-MIB", "SNMPv2-MIB"], activate=True)
     )
 
-    summary = browser_module.bundle_summary(x_auth_token=token)
+    summary = browser_module.bundle_summary(user=get_current_user(token))
     # A bundle compiled by the current producer needs no recompile.
     assert summary["recompile_recommended"] is False
     assert summary["missing_capabilities"] == []
@@ -180,7 +182,7 @@ def test_browser_search_route_forwards_filters_to_service(isolated_db, monkeypat
         module="IF-MIB",
         type_filter="MibTableColumn",
         limit=25,
-        x_auth_token=_login_token(),
+        user=get_current_user(_login_token()),
     )
     assert payload == {"results": [{"name": "ifDescr"}], "count": 1}
     assert captured["args"] == ("ifDescr", "IF-MIB", "MibTableColumn", 25, None)
@@ -199,20 +201,20 @@ def test_browser_search_finds_notifications_ranked_first(isolated_db):
     )
 
     results = browser_module.browse_search(
-        query="linkDown", module=None, type_filter=None, limit=30, x_auth_token=token
+        query="linkDown", module=None, type_filter=None, limit=30, user=get_current_user(token)
     )["results"]
     assert results[0]["full_name"] == "IF-MIB::linkDown"
     assert results[0]["type"] == "NotificationType"
 
     # A symbolic full_name query resolves directly to the notification.
     exact = browser_module.browse_search(
-        query="IF-MIB::linkDown", module=None, type_filter=None, limit=30, x_auth_token=token
+        query="IF-MIB::linkDown", module=None, type_filter=None, limit=30, user=get_current_user(token)
     )["results"]
     assert [item["full_name"] for item in exact] == ["IF-MIB::linkDown"]
 
     # NotificationType-filtered search returns only notifications.
     filtered = browser_module.browse_search(
-        query="linkDown", module=None, type_filter="NotificationType", limit=30, x_auth_token=token
+        query="linkDown", module=None, type_filter="NotificationType", limit=30, user=get_current_user(token)
     )["results"]
     assert all(item["type"] == "NotificationType" for item in filtered)
     assert {item["full_name"] for item in filtered} == {"IF-MIB::linkDown"}
@@ -224,5 +226,5 @@ def test_browser_routes_require_auth(isolated_db):
     del isolated_db
 
     with pytest.raises(HTTPException) as excinfo:
-        browser_module.browse_modules(x_auth_token=None)
+        browser_module.browse_modules(user=get_current_user(None))
     assert excinfo.value.status_code == 401

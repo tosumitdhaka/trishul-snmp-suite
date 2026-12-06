@@ -1,11 +1,12 @@
 # Architecture Overview
 
-Trishul SNMP Suite `2.3.0` is a bundle-first SNMP lab and operations platform. The
+Trishul SNMP Suite `2.5.0` is a modular, bundle-first SNMP lab and operations platform. The
 runtime is centered on:
 
 - one FastAPI application
 - one React 19 / TypeScript operator SPA (`frontend/dist`) served by that application
-- one SQLite database for durable product state
+- SQLite (default standalone) or PostgreSQL for durable product state
+- two embeddable internal backend packages: `trishul-mib-manager` and `trishul-snmp-lab`
 - one in-process SNMP runtime built on `trishul-snmp`
 - one compiled-bundle pipeline built on `trishul-smi`
 
@@ -50,12 +51,22 @@ Defined in `backend/app/main.py`.
 
 Responsibilities at startup:
 
-- run Alembic migrations
+- run dialect-aware Alembic migrations (SQLite or PostgreSQL with optional `TRISHUL_DB_SCHEMA`)
+- populate `application.state.container` (`AppContainer`) with settings, `RuntimeService`, `StateStore`, `ws_manager`, and `InProcessEventBus`
+- wire `InProcessMibProvider` into `runtime_service.set_mib_provider(...)` and subscribe `runtime_service.on_bundle_activated` to `"mib.bundle.activated"` on `event_bus`
 - compile and activate the bundled starter MIB set if no active bundle exists
-- load the active bundle into memory as a `MibBundle` instance
+- load the active bundle into memory as a `MibBundle` instance (tracking `bundle_set_id`)
 - auto-start the simulator and trap receiver if configured
 - serve the built frontend artifact
-- shut down the runtime service cleanly on exit
+- unsubscribe event handlers and shut down the runtime service and DB engine cleanly on exit
+
+### Modular Backend Packages & Embeddability (`v2.5.0`)
+
+`backend/packages/` exposes two cleanly bounded, mountable FastAPI modules designed to run in-process inside standalone `trishul-snmp-suite` or mounted inside an external host FastAPI app (such as `trishul-fcaps-core`):
+
+- **`trishul-mib-manager`** (`backend/packages/trishul_mib_manager/`): Exposes `mount_mib_manager(...)`, `create_mib_manager_router(...)`, and `MibManagerModule` (default host prefix `/api/apps/mib-manager`) for `/mibs/*`, `/mibs/browse/*`, and `/bundles/*`. Defines the formal `MibProvider` protocol (`get_active_bundle()`, `resolve()`, `get_trap_catalog()`) and the zero-overhead `InProcessMibProvider`. Emits `"mib.bundle.activated"` on `EventBus` when a bundle is activated and has zero imports from `trishul-snmp-lab`.
+- **`trishul-snmp-lab`** (`backend/packages/trishul_snmp_lab/`): Exposes `mount_snmp_lab(...)`, `create_snmp_lab_router(...)`, and `SnmpLabModule` (default host prefix `/api/apps/snmp-lab`) for `/simulator/*`, `/walk/*`, and `/traps/*`. Consumes `MibProvider` via runtime dependency injection (`runtime_service.set_mib_provider(...)`) and subscribes to `"mib.bundle.activated"` via `EventBus` without importing `trishul-mib-manager` internals.
+- **Injectable Auth & EventBus**: All protected routes depend on a single overrideable `get_current_user` dependency returning `UserPrincipal(id, username, roles)`. External hosts can swap in SSO auth via `app.dependency_overrides[get_current_user]` and share an `EventBus` (`InProcessEventBus` or an external broker) across mounted modules.
 
 ### Release UI Shell
 
@@ -77,7 +88,7 @@ and `popstate` across `/` and `/<workspace>` paths, with legacy `#dashboard`
 redirects mapped to `Overview`) backed by `SPAStaticFiles` fallback to
 `index.html` in FastAPI. Shared session, navigation, and live telemetry state
 flow through `WorkbenchContext` (`frontend/src/context/WorkbenchContext.tsx`),
-which calls `/api/...` endpoints and maintains the `/api/ws` WebSocket
+which routes requests through configurable API base paths (`CORE_API_BASE`, `MIB_API_BASE`, and `SNMP_API_BASE` in `frontend/src/lib/api.ts`, defaulting to `/api` and overrideable via `VITE_*_API_BASE` or `setApiBases()`) and maintains the `/api/ws` WebSocket
 connection with keepalive watchdog and exponential backoff.
 
 ### API Routes
@@ -174,16 +185,16 @@ Container deployments emit logs to `stdout`/`stderr` and rely on Docker log
 rotation. `backend/data/logs/backend.log` is only used when file logging is
 explicitly enabled.
 
-## Database Schema
+## Database Schema & Search Adapter
 
-The current SQLite schema covers:
+The schema supports both SQLite (standalone default) and PostgreSQL (via `TRISHUL_DB_SCHEMA` and dialect-safe Alembic migrations):
 
 - `app_settings` — operator app settings key-value store
 - `auth_sessions` — durable session tokens
 - `bundle_sets` — compiled bundle records
 - `bundle_modules` — per-module compile output metadata
 - `compile_runs` — compile history with error capture
-- `notification_events` — durable received and sent notification history with FTS
+- `notification_events` — durable received and sent notification history indexed through `NotificationSearchAdapter` (`backend/app/db/search.py`), dispatching to `SqliteFts5SearchAdapter` (FTS5 virtual table) on SQLite or `PostgresTsvectorSearchAdapter` (`to_tsvector('simple', ...)` + `plainto_tsquery` + GIN index) on PostgreSQL
 
 There are no catalog index tables. The active bundle is queried in memory via
 the loaded `MibBundle` instance.

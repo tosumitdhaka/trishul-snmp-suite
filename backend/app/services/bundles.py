@@ -20,9 +20,15 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
 from app.core.config import Settings, get_settings
+from app.core.events import get_event_bus
 from app.db.session import create_session_factory
 from app.models import AppSetting, BundleModule, BundleSet, CompileRun
 from app.services.app_settings import AppSettingsService
+
+try:
+    from trishul_mib_manager.provider import MIB_BUNDLE_ACTIVATED_TOPIC
+except ImportError:
+    MIB_BUNDLE_ACTIVATED_TOPIC = "mib.bundle.activated"
 
 SUPPORTED_MIB_SUFFIXES = (".txt", ".mib", ".my")
 _MIB_DEFINITIONS_RE = re.compile(r"^\s*([A-Za-z0-9-]+)\s+DEFINITIONS\s*::=\s*BEGIN", re.MULTILINE)
@@ -540,14 +546,26 @@ class BundleService:
 
                 session.commit()
                 session.refresh(target)
-                set_bundle(loaded_bundle)
+                set_bundle(loaded_bundle, bundle_set_id=bundle_set_id)
 
-                return {
+                label = target.label
+                resolved_storage_path = target.storage_path
+                result = {
                     "active_bundle_id": bundle_set_id,
                     "previous_active_bundle_id": current_active_id,
                     "bundle": self._bundle_summary(target),
                     "active_pointer": self._active_pointer_payload(target, current_active_id),
                 }
+
+            get_event_bus().publish(
+                MIB_BUNDLE_ACTIVATED_TOPIC,
+                {
+                    "bundle_set_id": bundle_set_id,
+                    "label": label,
+                    "storage_path": resolved_storage_path,
+                },
+            )
+            return result
 
     def get_bundle(self, bundle_set_id: int) -> dict[str, Any]:
         with self.session_factory() as session:

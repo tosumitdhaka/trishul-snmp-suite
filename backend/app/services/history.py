@@ -1,19 +1,17 @@
 from __future__ import annotations
 
 import json
-import re
 from datetime import datetime, timezone
 from typing import Any
 
-import sqlalchemy as sa
-from sqlalchemy import delete, func, or_, select, text
+from sqlalchemy import delete, func, or_, select
 
 from app.core.config import Settings, get_settings
+from app.db.search import get_search_adapter
 from app.db.session import create_session_factory
 from app.models import NotificationEvent
 
 _ALLOWED_DIRECTIONS = {"received", "sent", "decoded"}
-_SEARCH_TOKEN_RE = re.compile(r"[0-9A-Za-z_:-]+")
 
 
 class EventHistoryServiceError(RuntimeError):
@@ -82,49 +80,19 @@ class EventHistoryService:
             )
             session.add(row)
             session.flush()
-            session.execute(
-                text(
-                    """
-                    INSERT INTO notification_event_search (
-                        event_id,
-                        bundle_set_id,
-                        direction,
-                        pdu_type,
-                        community,
-                        source_host,
-                        target_host,
-                        notification_name,
-                        notification_oid,
-                        notification_description,
-                        event_text
-                    ) VALUES (
-                        :event_id,
-                        :bundle_set_id,
-                        :direction,
-                        :pdu_type,
-                        :community,
-                        :source_host,
-                        :target_host,
-                        :notification_name,
-                        :notification_oid,
-                        :notification_description,
-                        :event_text
-                    )
-                    """
-                ),
-                {
-                    "event_id": str(row.id),
-                    "bundle_set_id": "" if row.bundle_set_id is None else str(row.bundle_set_id),
-                    "direction": row.direction,
-                    "pdu_type": row.pdu_type,
-                    "community": row.community or "",
-                    "source_host": row.source_host or "",
-                    "target_host": row.target_host or "",
-                    "notification_name": row.notification_name or "",
-                    "notification_oid": row.notification_oid or "",
-                    "notification_description": row.notification_description or "",
-                    "event_text": json.dumps(normalized_event, ensure_ascii=True, sort_keys=True),
-                },
+            get_search_adapter(session).index_event(
+                session,
+                event_id=row.id,
+                direction=row.direction,
+                notification_name=row.notification_name or "",
+                notification_oid=row.notification_oid or "",
+                source_host=row.source_host or "",
+                target_host=row.target_host or "",
+                community=row.community or "",
+                event_text=json.dumps(normalized_event, ensure_ascii=True, sort_keys=True),
+                bundle_set_id=row.bundle_set_id,
+                pdu_type=row.pdu_type,
+                notification_description=row.notification_description or "",
             )
             session.commit()
             session.refresh(row)
@@ -154,21 +122,18 @@ class EventHistoryService:
                 .order_by(NotificationEvent.recorded_at.desc(), NotificationEvent.id.desc())
                 .limit(max_rows)
             )
-            stale_ids_subquery = select(NotificationEvent.id).where(
-                NotificationEvent.id.not_in(keep_subquery)
+            stale_ids = list(
+                session.scalars(
+                    select(NotificationEvent.id).where(
+                        NotificationEvent.id.not_in(keep_subquery)
+                    )
+                ).all()
             )
-            session.execute(
-                text(
-                    "DELETE FROM notification_event_search "
-                    "WHERE CAST(event_id AS INTEGER) NOT IN ("
-                    "  SELECT id FROM notification_events "
-                    "  ORDER BY recorded_at DESC, id DESC LIMIT :max_rows"
-                    ")"
-                ),
-                {"max_rows": max_rows},
-            )
+            if not stale_ids:
+                return 0
+            get_search_adapter(session).delete_by_event_ids(session, stale_ids)
             result = session.execute(
-                delete(NotificationEvent).where(NotificationEvent.id.in_(stale_ids_subquery))
+                delete(NotificationEvent).where(NotificationEvent.id.in_(stale_ids))
             )
             session.commit()
             return int(result.rowcount or 0)
@@ -242,21 +207,9 @@ class EventHistoryService:
                     NotificationEvent.source_host.ilike(pattern),
                     NotificationEvent.target_host.ilike(pattern),
                 ]
-                fts_query = self._fts_query(normalized_query)
-                if fts_query:
-                    fts_subquery = (
-                        text(
-                            "SELECT CAST(event_id AS INTEGER) AS event_id "
-                            "FROM notification_event_search "
-                            "WHERE notification_event_search MATCH :fts_query"
-                        )
-                        .bindparams(fts_query=fts_query)
-                        .columns(sa.column("event_id", sa.Integer))
-                        .subquery()
-                    )
-                    match_clauses.append(
-                        NotificationEvent.id.in_(select(fts_subquery.c.event_id))
-                    )
+                search_filter = get_search_adapter(session).build_search_filter(normalized_query)
+                if search_filter is not None:
+                    match_clauses.append(search_filter)
                 stmt = stmt.where(or_(*match_clauses))
 
             total = session.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0
@@ -274,7 +227,7 @@ class EventHistoryService:
                 session.scalar(select(func.count()).select_from(NotificationEvent)) or 0
             )
             session.execute(delete(NotificationEvent))
-            session.execute(text("DELETE FROM notification_event_search"))
+            get_search_adapter(session).delete_all(session)
             session.commit()
         return {"status": "cleared", "deleted": int(deleted_total)}
 
@@ -334,9 +287,3 @@ class EventHistoryService:
             raise EventHistoryServiceError("limit must be between 1 and 500.")
         if offset < 0:
             raise EventHistoryServiceError("offset cannot be negative.")
-
-    def _fts_query(self, query: str) -> str:
-        tokens = [token.lower() for token in _SEARCH_TOKEN_RE.findall(query)]
-        if not tokens:
-            return ""
-        return " AND ".join(f'"{token}"*' for token in tokens)

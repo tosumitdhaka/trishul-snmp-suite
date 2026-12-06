@@ -3,19 +3,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 
+from app.core.deps import UserPrincipal, get_current_user
 from app.services import browser_service
 from app.services.bundle_state import get_bundle
-from app.services.session import SessionService, SessionServiceError
-
-
-def _require_authenticated_user(token):
-    try:
-        return SessionService().require_username(token)
-    except SessionServiceError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 def _ctx():
@@ -33,7 +26,7 @@ router = APIRouter()
 def bundle_oid_index(
     bundle_set_id: int,
     request: Request,
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> Response:
     """Stream a bundle set's oid_index.json sidecar from disk.
 
@@ -41,7 +34,7 @@ def bundle_oid_index(
     URL, so the payload is served with a strong ETag (id + size + mtime) and
     immutable caching — repeat hits answer 304 without re-reading the file.
     """
-    _require_authenticated_user(x_auth_token)
+    del user
     from app.db.session import create_session_factory
     from app.models import BundleSet
 
@@ -73,9 +66,9 @@ def bundle_oid_index(
 
 @router.get("/mibs/browse/modules")
 def browse_modules(
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _require_authenticated_user(x_auth_token)
+    del user
     payload = browser_service.get_modules(bundle=get_bundle())
     _settings, _state, bundle_service = _ctx()
     payload["active_bundle_id"] = (bundle_service.get_effective_bundle_summary() or {}).get("id")
@@ -84,7 +77,7 @@ def browse_modules(
 
 @router.get("/mibs/bundle-summary")
 def bundle_summary(
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
     """BRW-27: lightweight manifest summary for the browser's detail notice.
 
@@ -92,7 +85,7 @@ def bundle_summary(
     inventory scan like /api/mibs/status — so the browser can check
     recompile_recommended on entry and on every mibs broadcast cheaply.
     """
-    _require_authenticated_user(x_auth_token)
+    del user
     _settings, _state, bundle_service = _ctx()
     manifest = bundle_service.get_effective_bundle_manifest_summary() or {}
     bundle = bundle_service.get_effective_bundle_summary() or {}
@@ -108,9 +101,9 @@ def bundle_summary(
 def browse_module_tree(
     module: str | None = Query(default=None),
     type_filter: str | None = Query(default=None),
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _require_authenticated_user(x_auth_token)
+    del user
     return browser_service.get_module_tree(module=module, type_filter=type_filter, bundle=get_bundle())
 
 
@@ -120,9 +113,9 @@ def browse_oid_tree(
     depth: int = Query(1, ge=1, le=6),
     module: str | None = Query(default=None),
     type_filter: str | None = Query(default=None),
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _require_authenticated_user(x_auth_token)
+    del user
     return browser_service.get_oid_tree(
         root_oid=root_oid,
         depth=depth,
@@ -138,9 +131,9 @@ def browse_search(
     module: str | None = Query(default=None),
     type_filter: str | None = Query(default=None),
     limit: int = Query(100, ge=1, le=500),
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _require_authenticated_user(x_auth_token)
+    del user
     return browser_service.search_bundle(
         query=query,
         module=module,
@@ -154,7 +147,7 @@ def browse_search(
 def browse_node(
     oid: str,
     module: str | None = None,
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _require_authenticated_user(x_auth_token)
+    del user
     return browser_service.get_node(oid, module=module, bundle=get_bundle())

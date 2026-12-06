@@ -9,7 +9,9 @@ import threading
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import Integer, cast, func, literal_column, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.models import AppSetting
 
@@ -55,6 +57,47 @@ def _clone_snapshot(values: dict[str, Any]) -> dict[str, Any]:
         key: list(value) if isinstance(value, list) else value
         for key, value in values.items()
     }
+
+
+def _build_increment_counter_stmt(dialect_name: str, key: str, delta: int):
+    """Build a dialect-safe atomic upsert + RETURNING statement for counters."""
+    initial_value = max(0, delta)
+    if dialect_name == "postgresql":
+        empty_path = literal_column("'{}'::text[]")
+        current_int = func.coalesce(
+            cast(func.nullif(AppSetting.value_json.op("#>>")(empty_path), ""), Integer),
+            0,
+        )
+        new_value = func.to_json(func.greatest(0, current_int + delta))
+        return (
+            pg_insert(AppSetting)
+            .values(key=key, value_json=initial_value)
+            .on_conflict_do_update(
+                index_elements=[AppSetting.key],
+                set_={
+                    "value_json": new_value,
+                    "updated_at": func.current_timestamp(),
+                },
+            )
+            .returning(cast(AppSetting.value_json.op("#>>")(empty_path), Integer))
+        )
+
+    new_value = func.max(
+        0,
+        func.coalesce(cast(AppSetting.value_json, Integer), 0) + delta,
+    )
+    return (
+        sqlite_insert(AppSetting)
+        .values(key=key, value_json=initial_value)
+        .on_conflict_do_update(
+            index_elements=[AppSetting.key],
+            set_={
+                "value_json": new_value,
+                "updated_at": func.current_timestamp(),
+            },
+        )
+        .returning(cast(AppSetting.value_json, Integer))
+    )
 
 
 class StateStore:
@@ -111,19 +154,10 @@ class StateStore:
     def increment_counter(self, key: str, amount: int = 1) -> int:
         delta = int(amount or 0)
         with self._session_factory() as session:
-            updated = session.execute(
-                text(
-                    """
-                    INSERT INTO app_settings (key, value_json)
-                    VALUES (:key, MAX(0, :delta))
-                    ON CONFLICT(key) DO UPDATE SET
-                        value_json = MAX(0, COALESCE(CAST(app_settings.value_json AS INTEGER), 0) + :delta),
-                        updated_at = CURRENT_TIMESTAMP
-                    RETURNING CAST(value_json AS INTEGER)
-                    """
-                ),
-                {"key": key, "delta": delta},
-            ).scalar_one()
+            bind = session.get_bind()
+            dialect_name = str(bind.dialect.name).lower() if bind is not None else "sqlite"
+            stmt = _build_increment_counter_stmt(dialect_name, key, delta)
+            updated = session.execute(stmt).scalar_one()
             session.commit()
         self.invalidate_cache()
         return max(0, int(updated or 0))

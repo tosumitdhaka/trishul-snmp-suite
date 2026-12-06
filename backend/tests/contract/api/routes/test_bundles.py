@@ -6,6 +6,8 @@ import asyncio
 import pytest
 from fastapi import HTTPException
 
+from app.core.deps import get_current_user
+
 pytestmark = pytest.mark.contract
 
 
@@ -23,7 +25,7 @@ def test_list_bundles_route_reports_empty_state(isolated_db):
     del isolated_db
 
     token = _login_token()
-    payload = bundles_module.list_bundles(x_auth_token=token)
+    payload = bundles_module.list_bundles(user=get_current_user(token))
     assert payload["bundles"] == []
     assert payload["active_bundle_id"] is None
     assert payload["previous_active_bundle_id"] is None
@@ -40,7 +42,7 @@ def test_list_and_detail_bundle_routes_expose_lifecycle_metadata(isolated_db):
     )
     bundle_id = result["bundle"]["id"]
 
-    listed = bundles_module.list_bundles(x_auth_token=token)
+    listed = bundles_module.list_bundles(user=get_current_user(token))
     assert listed["active_bundle_id"] == bundle_id
     row = next(item for item in listed["bundles"] if item["id"] == bundle_id)
     assert row["label"]
@@ -54,7 +56,7 @@ def test_list_and_detail_bundle_routes_expose_lifecycle_metadata(isolated_db):
     assert "modules" not in row
     assert row["producer_version"] is None
 
-    detail = bundles_module.get_bundle_detail(bundle_set_id=bundle_id, x_auth_token=token)
+    detail = bundles_module.get_bundle_detail(bundle_set_id=bundle_id, user=get_current_user(token))
     assert detail["bundle"]["id"] == bundle_id
     assert "IF-MIB" in detail["manifest"]["modules"]
     assert {module["module_name"] for module in detail["bundle"]["modules"]} >= {
@@ -63,7 +65,7 @@ def test_list_and_detail_bundle_routes_expose_lifecycle_metadata(isolated_db):
     }
 
     with pytest.raises(HTTPException) as excinfo:
-        bundles_module.get_bundle_detail(bundle_set_id=999999, x_auth_token=token)
+        bundles_module.get_bundle_detail(bundle_set_id=999999, user=get_current_user(token))
     assert excinfo.value.status_code == 404
 
 
@@ -80,7 +82,7 @@ def test_diff_bundle_route_uses_hash_fast_path_for_identical_bundles(isolated_db
     # Default `against` resolves to the active bundle; identical hashes short-circuit.
     diff = bundles_module.diff_bundle(
         bundle_set_id=second["bundle"]["id"],
-        x_auth_token=token,
+        user=get_current_user(token),
     )
     assert diff["identical"] is True
     assert diff["hash"] == first["bundle"]["content_hash"] == second["bundle"]["content_hash"]
@@ -93,20 +95,20 @@ def test_diff_bundle_route_uses_hash_fast_path_for_identical_bundles(isolated_db
     changed = bundles_module.diff_bundle(
         bundle_set_id=third["bundle"]["id"],
         against=first["bundle"]["id"],
-        x_auth_token=token,
+        user=get_current_user(token),
     )
     assert changed["identical"] is False
     assert "IF-MIB" in {item["module_name"] for item in changed["modules_removed"]}
 
     with pytest.raises(HTTPException) as excinfo:
-        bundles_module.diff_bundle(bundle_set_id=999999, x_auth_token=token)
+        bundles_module.diff_bundle(bundle_set_id=999999, user=get_current_user(token))
     assert excinfo.value.status_code == 404
 
     with pytest.raises(HTTPException) as excinfo:
         bundles_module.diff_bundle(
             bundle_set_id=first["bundle"]["id"],
             against=first["bundle"]["id"],
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     assert excinfo.value.status_code == 400
 
@@ -119,7 +121,7 @@ def test_diff_bundle_route_409_when_no_active_bundle(isolated_db):
 
     token = _login_token()
     with pytest.raises(HTTPException) as excinfo:
-        bundles_module.diff_bundle(bundle_set_id=1, x_auth_token=token)
+        bundles_module.diff_bundle(bundle_set_id=1, user=get_current_user(token))
     assert excinfo.value.status_code == 409
 
 
@@ -141,7 +143,7 @@ def test_activate_bundle_route_rolls_back_to_previous_bundle(isolated_db):
     activated = asyncio.run(
         bundles_module.activate_bundle(
             bundle_set_id=first["bundle"]["id"],
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert activated["active_bundle_id"] == first["bundle"]["id"]
@@ -153,7 +155,7 @@ def test_activate_bundle_route_rolls_back_to_previous_bundle(isolated_db):
     assert state["previous_active_bundle_id"] == second["bundle"]["id"]
 
     with pytest.raises(HTTPException) as excinfo:
-        asyncio.run(bundles_module.activate_bundle(bundle_set_id=999999, x_auth_token=token))
+        asyncio.run(bundles_module.activate_bundle(bundle_set_id=999999, user=get_current_user(token)))
     assert excinfo.value.status_code == 400
 
 
@@ -187,7 +189,7 @@ def test_activate_bundle_route_broadcasts_mibs_and_stats(isolated_db, monkeypatc
     activated = asyncio.run(
         bundles_module.activate_bundle(
             bundle_set_id=first["bundle"]["id"],
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert activated["active_bundle_id"] == first["bundle"]["id"]

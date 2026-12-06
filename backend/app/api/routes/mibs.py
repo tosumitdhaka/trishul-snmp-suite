@@ -4,16 +4,16 @@ import asyncio
 import json
 from typing import Any
 
-from fastapi import APIRouter, File, Form, Header, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+from app.core.deps import UserPrincipal, get_current_user
 from app.services import browser_service, mibs_service
 from app.services.bundle_state import get_bundle
 from app.services.mib_metadata import enum_values, input_type_for_syntax
 from app.services.mibs_service import MibsError
 from app.services.realtime import broadcast_mibs, broadcast_stats
-from app.services.session import SessionService, SessionServiceError
 from app.services.state_store import get_state_store
 
 router = APIRouter()
@@ -78,13 +78,6 @@ class CatalogExportBody(BaseModel):
     export_type: str = Field("catalog", min_length=1)
 
 
-def _require_auth(token: str | None) -> None:
-    try:
-        SessionService().require_username(token)
-    except SessionServiceError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-
-
 def _mibs_http(exc: MibsError):
     raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -98,18 +91,18 @@ def _ctx():
 
 @router.get("/mibs/status")
 def get_mib_status(
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _require_auth(x_auth_token)
+    del user
     settings, state, bundle_service = _ctx()
     return mibs_service.get_status(settings=settings, state=state, bundle_service=bundle_service)
 
 
 @router.get("/mibs/traps")
 def get_mib_traps(
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _require_auth(x_auth_token)
+    del user
     return browser_service.get_trap_catalog(bundle=get_bundle())
 
 
@@ -117,7 +110,7 @@ def get_mib_traps(
 def get_mib_objects(
     search: str = Query(""),
     limit: int = Query(50, ge=1, le=200),
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Searchable MIB object catalog for the trap varbind picker.
 
@@ -128,7 +121,7 @@ def get_mib_objects(
     ranked exact full_name > exact name > name prefix > substring and
     capped at ``limit``.
     """
-    _require_auth(x_auth_token)
+    del user
     bundle = get_bundle()
     if bundle is None:
         return {"objects": []}
@@ -170,9 +163,9 @@ def get_mib_objects(
 def resolve_mib(
     oid: str = Query(..., min_length=1),
     mode: str = Query("numeric"),
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _require_auth(x_auth_token)
+    del user
     return browser_service.resolve(oid, mode=mode, bundle=get_bundle())
 
 
@@ -180,9 +173,9 @@ def resolve_mib(
 async def validate_batch(
     files: list[UploadFile] = File(default_factory=list),
     source_group: str | None = Form(default=None),
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _require_auth(x_auth_token)
+    del user
     uploaded = await _read_upload_files(files)
     settings, state, bundle_service = _ctx()
     try:
@@ -204,9 +197,9 @@ async def upload_mibs(
     compile_mode: str = Form("full"),
     compile_targets: str | None = Form(default=None),
     source_group: str | None = Form(default=None),
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _require_auth(x_auth_token)
+    del user
     uploaded = await _read_upload_files(files)
     parsed_targets = None
     if compile_targets:
@@ -239,9 +232,9 @@ async def upload_mibs(
 @router.post("/mibs/export")
 def export_mib_catalog(
     body: CatalogExportBody,
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> Response:
-    _require_auth(x_auth_token)
+    del user
     settings, state, bundle_service = _ctx()
     try:
         export_file = mibs_service.export_catalog_file(
@@ -266,9 +259,9 @@ def export_mib_catalog(
 @router.post("/mibs/download")
 def download_mib_sources(
     body: MibDownloadBody,
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> Response:
-    _require_auth(x_auth_token)
+    del user
     settings, state, bundle_service = _ctx()
     try:
         download_file = mibs_service.download_mib_sources(
@@ -288,9 +281,9 @@ def download_mib_sources(
 
 @router.post("/mibs/reload")
 async def reload_mibs(
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _require_auth(x_auth_token)
+    del user
     settings, state, bundle_service = _ctx()
     try:
         result = await asyncio.to_thread(
@@ -309,9 +302,9 @@ async def reload_mibs(
 @router.post("/mibs/fetch-dependencies")
 async def fetch_dependencies(
     body: DependencyFetchBody,
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _require_auth(x_auth_token)
+    del user
     settings, state, bundle_service = _ctx()
     try:
         result = await asyncio.to_thread(
@@ -332,9 +325,9 @@ async def fetch_dependencies(
 @router.delete("/mibs/file")
 async def delete_mib_file(
     path: str = Query(..., min_length=1),
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _require_auth(x_auth_token)
+    del user
     settings, state, bundle_service = _ctx()
     try:
         result = await asyncio.to_thread(
@@ -354,9 +347,9 @@ async def delete_mib_file(
 @router.post("/mibs/delete-batch")
 async def delete_mib_batch(
     body: MibDeleteBatchBody,
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _require_auth(x_auth_token)
+    del user
     settings, state, bundle_service = _ctx()
     try:
         result = await asyncio.to_thread(
@@ -376,9 +369,9 @@ async def delete_mib_batch(
 @router.delete("/mibs/{filename:path}")
 async def delete_mib(
     filename: str,
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _require_auth(x_auth_token)
+    del user
     settings, state, bundle_service = _ctx()
     try:
         result = await asyncio.to_thread(
