@@ -27,6 +27,7 @@ RUN pip install --no-cache-dir --upgrade pip \
 
 COPY backend/alembic /app/backend/alembic
 COPY backend/app /app/backend/app
+COPY backend/packages /app/backend/packages
 COPY backend/mibs_bundled /app/backend/mibs_bundled
 COPY --from=frontend-build /app/frontend/dist /app/frontend/dist
 

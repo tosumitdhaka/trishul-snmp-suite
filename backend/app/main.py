@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -53,6 +55,14 @@ def _request_debug_logging_enabled(settings) -> bool:
     return getattr(logging, str(settings.log_level).upper(), logging.INFO) <= logging.DEBUG
 
 
+def _ensure_internal_packages_on_path() -> None:
+    packages_dir = Path(__file__).resolve().parents[1] / "packages"
+    for pkg_name in ("trishul_mib_manager", "trishul_snmp_lab"):
+        pkg_path = packages_dir / pkg_name
+        if pkg_path.is_dir() and str(pkg_path) not in sys.path:
+            sys.path.insert(0, str(pkg_path))
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     settings = get_settings()
@@ -71,12 +81,28 @@ async def lifespan(application: FastAPI):
 
     state = get_state_store()
     runtime_service = get_runtime_service()
+    event_bus = get_event_bus()
+    _ensure_internal_packages_on_path()
+    from trishul_mib_manager import InProcessMibProvider, MIB_BUNDLE_ACTIVATED_TOPIC
+
+    mib_provider = InProcessMibProvider()
+    if hasattr(runtime_service, "set_mib_provider"):
+        runtime_service.set_mib_provider(mib_provider)
+    unsubscribe_bundle_activated = (
+        event_bus.subscribe(
+            MIB_BUNDLE_ACTIVATED_TOPIC,
+            runtime_service.on_bundle_activated,
+        )
+        if hasattr(runtime_service, "on_bundle_activated")
+        else None
+    )
+    application.state.mib_provider = mib_provider
     application.state.container = AppContainer(
         settings=settings,
         runtime_service=runtime_service,
         state_store=state,
         ws_manager=ws_manager,
-        event_bus=get_event_bus(),
+        event_bus=event_bus,
     )
 
     bundle_service = BundleService(settings)
@@ -96,7 +122,7 @@ async def lifespan(application: FastAPI):
         from trishul_snmp import load_bundle as _load_bundle
         summary = bundle_service.get_effective_bundle_summary()
         if summary:
-            set_bundle(_load_bundle(summary["storage_path"]))
+            set_bundle(_load_bundle(summary["storage_path"]), summary.get("id"))
             logger.info("Loaded MIB bundle into memory: %s", summary["bundle_key"])
     except Exception:
         logger.exception("Failed to load active bundle into memory")
@@ -135,6 +161,8 @@ async def lifespan(application: FastAPI):
         yield
     finally:
         logger.info("Application shutdown requested.")
+        if unsubscribe_bundle_activated is not None:
+            unsubscribe_bundle_activated()
         shutdown_failed = False
         try:
             await ws_manager.shutdown()
