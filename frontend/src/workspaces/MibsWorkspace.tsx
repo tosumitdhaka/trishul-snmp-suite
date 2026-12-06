@@ -765,8 +765,18 @@ export const MibsWorkspace: React.FC = () => {
                   onChange={(e) => setSourceSearch(e.target.value)}
                   placeholder="Filter sources..."
                   aria-label="Filter MIB sources"
-                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md bg-[var(--tui-bg-surface)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] focus-visible:border-[var(--tui-brand)]"
+                  className="w-full pl-8 pr-7 py-1.5 text-xs rounded-md bg-[var(--tui-bg-surface)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] focus-visible:border-[var(--tui-brand)]"
                 />
+                {sourceSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setSourceSearch('')}
+                    aria-label="Clear source filter"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--tui-ink-muted)] hover:text-[var(--tui-ink-primary)] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
 
               <select
@@ -946,7 +956,9 @@ export const MibsWorkspace: React.FC = () => {
                               {src.file}
                             </td>
                             <td className="px-3 py-2.5 font-mono text-[11px] text-[var(--tui-ink-secondary)]">
-                              {src.source_group} · {src.source_kind}
+                              {src.source_group && src.source_group !== src.source_kind
+                                ? `${src.source_group} · ${src.source_kind}`
+                                : src.source_kind || src.source_group}
                             </td>
                             <td className="px-3 py-2.5 text-right font-mono tabular-nums text-[var(--tui-ink-primary)]">
                               {src.objects}

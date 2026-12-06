@@ -19,7 +19,7 @@ vi.mock('../context/WorkbenchContext', () => ({
   }),
 }));
 
-describe('BrowserWorkspace Issue #39 fixes', () => {
+describe('BrowserWorkspace', () => {
   beforeEach(() => {
     sessionStorage.clear();
     mockNavigate.mockReset();
@@ -27,7 +27,7 @@ describe('BrowserWorkspace Issue #39 fixes', () => {
     mockClearHandoff.mockReset();
 
     vi.spyOn(api, 'getBrowseModules').mockResolvedValue({
-      modules: [{ name: 'IF-MIB', objects: 2, notifications: 1 }],
+      modules: [{ name: 'IF-MIB', objects: 3, notifications: 1 }],
     });
 
     vi.spyOn(api, 'getModuleTree').mockResolvedValue({
@@ -35,7 +35,7 @@ describe('BrowserWorkspace Issue #39 fixes', () => {
       modules: [
         {
           name: 'IF-MIB',
-          object_count: 2,
+          object_count: 3,
           children: [
             {
               entry_type: 'notification',
@@ -62,6 +62,18 @@ describe('BrowserWorkspace Issue #39 fixes', () => {
               description: 'Interface table row',
               indexes: ['ifIndex', 'ifSubIndex'],
             },
+            {
+              entry_type: 'object',
+              name: 'ifNumber',
+              full_name: 'IF-MIB::ifNumber',
+              module: 'IF-MIB',
+              oid: '1.3.6.1.2.1.2.1',
+              type: 'MibScalar',
+              syntax: 'Integer32',
+              access: 'read-only',
+              status: 'current',
+              description: 'Number of network interfaces',
+            },
           ],
         },
       ],
@@ -81,6 +93,24 @@ describe('BrowserWorkspace Issue #39 fixes', () => {
             access: null,
             status: 'current',
             description: 'Link down notification',
+          },
+          breadcrumb: [],
+          trap_objects: [],
+        };
+      }
+      if (oidOrName === '1.3.6.1.2.1.2.1' || oidOrName === 'IF-MIB::ifNumber') {
+        return {
+          node: {
+            entry_type: 'object',
+            name: 'ifNumber',
+            full_name: 'IF-MIB::ifNumber',
+            module: 'IF-MIB',
+            oid: '1.3.6.1.2.1.2.1',
+            type: 'MibScalar',
+            syntax: 'Integer32',
+            access: 'read-only',
+            status: 'current',
+            description: 'Number of network interfaces',
           },
           breadcrumb: [],
           trap_objects: [],
@@ -119,7 +149,9 @@ describe('BrowserWorkspace Issue #39 fixes', () => {
       expect(screen.getByRole('heading', { name: 'linkDown' })).toBeTruthy();
     });
     expect(screen.queryByRole('button', { name: /Walk OID/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Override in Simulator/i })).toBeNull();
     expect(screen.getByRole('button', { name: /Use in Traps/i })).toBeTruthy();
+    expect(screen.getByText('NOTIFICATION')).toBeTruthy();
 
     // Select table row node (ifEntry)
     fireEvent.click(screen.getByText('ifEntry'));
@@ -128,6 +160,7 @@ describe('BrowserWorkspace Issue #39 fixes', () => {
       expect(screen.getByRole('heading', { name: 'ifEntry' })).toBeTruthy();
     });
     expect(screen.getByRole('button', { name: /Walk OID/i })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Override in Simulator/i })).toBeNull();
     expect(screen.queryByRole('button', { name: /Use in Traps/i })).toBeNull();
 
     const indexItems = screen.getAllByRole('listitem');
@@ -135,5 +168,29 @@ describe('BrowserWorkspace Issue #39 fixes', () => {
       '1. ifIndex',
       '2. ifSubIndex',
     ]);
+  });
+
+  it('shows Override in Simulator handoff and aligned SCALAR badge for scalar nodes', async () => {
+    render(<BrowserWorkspace />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'linkDown' })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByText('ifNumber'));
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'ifNumber' })).toBeTruthy();
+    });
+
+    const overrideBtn = screen.getByRole('button', { name: /Override in Simulator/i });
+    expect(overrideBtn).toBeTruthy();
+    expect(screen.getAllByText('SCALAR').length).toBeGreaterThanOrEqual(2);
+
+    fireEvent.click(overrideBtn);
+    expect(mockNavigate).toHaveBeenCalledWith('simulator', {
+      browseOid: 'IF-MIB::ifNumber.0',
+      browseModule: 'IF-MIB',
+    });
   });
 });
