@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 
 from app.core.config import Settings, get_settings
 from app.core.logging import emit_backend_log
@@ -228,10 +229,12 @@ def _value_type_class(value_type: str):
 
 
 class RuntimeService:
-    def __init__(self, settings: Settings | None = None) -> None:
+    def __init__(self, settings: Settings | None = None, mib_provider: Any = None) -> None:
         self.settings = settings or get_settings()
         self.session_factory = create_session_factory(self.settings.database_url)
         self.history_service = EventHistoryService(self.settings)
+        self._mib_provider: Any = mib_provider
+        self._active_bundle_metadata: dict[str, Any] | None = None
 
         self._lock = asyncio.Lock()
         self._responder_lifecycle_lock = asyncio.Lock()
@@ -261,6 +264,33 @@ class RuntimeService:
 
         self._recent_events: deque[dict[str, Any]] = deque(maxlen=EVENT_BUFFER_LIMIT)
         self._simulator_activity: deque[dict[str, Any]] = deque(maxlen=EVENT_BUFFER_LIMIT)
+
+    def set_mib_provider(self, provider: Any) -> None:
+        """Inject or clear an optional MibProvider used before DB/disk bundle loading."""
+        self._mib_provider = provider
+        self._active_bundle_metadata = None
+
+    def on_bundle_activated(self, payload: dict[str, Any]) -> None:
+        """Handle ``mib.bundle.activated`` events without depending on bundles.py.
+
+        Updates cached active bundle metadata and invalidates any stale bundle
+        reference held on the shared client pool so subsequent operations pick
+        up the newly activated bundle cleanly.
+        """
+        data = payload if isinstance(payload, dict) else {}
+        bundle_set_id = data.get("bundle_set_id")
+        if bundle_set_id is None:
+            bundle_set_id = data.get("id")
+        self._active_bundle_metadata = {
+            "id": bundle_set_id,
+            "bundle_key": data.get("bundle_key"),
+            "label": data.get("label"),
+            "status": data.get("status", "active"),
+            "storage_path": data.get("storage_path"),
+        }
+        pool = self._client_pool
+        if pool is not None and hasattr(pool, "_bundle"):
+            pool._bundle = None
 
     async def _get_client_pool(self, *, bundle: MibBundle | None) -> Any:
         loop = asyncio.get_running_loop()
@@ -1369,10 +1399,17 @@ class RuntimeService:
                 async with self._lock:
                     self._recent_events.append(decorated_event)
                 try:
-                    from app.services.bundle_state import get_bundle
+                    active_bundle = (
+                        self._mib_provider.get_active_bundle()[0]
+                        if self._mib_provider is not None
+                        else None
+                    )
+                    if active_bundle is None:
+                        from app.services.bundle_state import get_bundle
+                        active_bundle = get_bundle()
                     from app.services.traps_service import _format_trap_event
                     trap_payload = _format_trap_event(
-                        decorated_event, resolve_mibs=resolve_mibs, bundle=get_bundle()
+                        decorated_event, resolve_mibs=resolve_mibs, bundle=active_bundle
                     )
                 except Exception as exc:
                     self._emit_runtime_log(f"Failed to build live trap payload: {exc}", level="ERROR")
@@ -1468,10 +1505,59 @@ class RuntimeService:
             )
             return session.scalars(stmt).first()
 
+    def _provider_bundle_identity(
+        self,
+        provider_bundle: Any,
+        provider_bundle_id: int | None,
+    ) -> dict[str, Any]:
+        source = getattr(provider_bundle, "source", None)
+        storage_path = str(source) if source is not None else None
+        meta = self._active_bundle_metadata
+        if meta is not None and (
+            provider_bundle_id is None or meta.get("id") == provider_bundle_id
+        ):
+            identity = dict(meta)
+            if provider_bundle_id is not None:
+                identity["id"] = provider_bundle_id
+            if storage_path is not None and not identity.get("storage_path"):
+                identity["storage_path"] = storage_path
+            return identity
+        return {
+            "id": provider_bundle_id,
+            "bundle_key": None,
+            "label": None,
+            "status": "active",
+            "storage_path": storage_path,
+        }
+
     def _get_active_bundle_identity(self) -> dict[str, Any] | None:
+        if self._mib_provider is not None:
+            provider_bundle, provider_bundle_id = self._mib_provider.get_active_bundle()
+            if provider_bundle is not None or provider_bundle_id is not None:
+                return self._provider_bundle_identity(provider_bundle, provider_bundle_id)
+            if self._active_bundle_metadata is not None:
+                return dict(self._active_bundle_metadata)
+            try:
+                bundle = self._get_active_bundle_record()
+            except OperationalError:
+                return None
+            if bundle is None:
+                return None
+            return {
+                "id": bundle.id,
+                "bundle_key": bundle.bundle_key,
+                "label": bundle.label,
+                "status": bundle.status,
+                "storage_path": bundle.storage_path,
+            }
+
         bundle = self._get_active_bundle_record()
         if bundle is None:
-            return None
+            return (
+                dict(self._active_bundle_metadata)
+                if self._active_bundle_metadata is not None
+                else None
+            )
         return {
             "id": bundle.id,
             "bundle_key": bundle.bundle_key,
@@ -1481,7 +1567,25 @@ class RuntimeService:
         }
 
     def _load_active_bundle(self) -> tuple[MibBundle | None, dict[str, Any] | None]:
-        bundle_record = self._get_active_bundle_record()
+        if self._mib_provider is not None:
+            provider_bundle, provider_bundle_id = self._mib_provider.get_active_bundle()
+            if provider_bundle is not None:
+                return provider_bundle, self._provider_bundle_identity(
+                    provider_bundle, provider_bundle_id
+                )
+            try:
+                bundle_record = self._get_active_bundle_record()
+            except OperationalError:
+                if provider_bundle_id is not None:
+                    return None, self._provider_bundle_identity(None, provider_bundle_id)
+                return None, (
+                    dict(self._active_bundle_metadata)
+                    if self._active_bundle_metadata is not None
+                    else None
+                )
+        else:
+            bundle_record = self._get_active_bundle_record()
+
         if bundle_record is None:
             return None, None
 
