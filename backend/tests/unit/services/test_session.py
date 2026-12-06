@@ -210,3 +210,44 @@ def test_session_touch_interval_scales_with_short_60s_timeout(isolated_db):
     with pytest.raises(SessionServiceError) as excinfo:
         service.check(token=token)
     assert excinfo.value.status_code == 401
+
+
+def test_get_status_reports_dynamic_database_dialect(isolated_db, monkeypatch):
+    del isolated_db
+    from types import SimpleNamespace
+
+    service = SessionService()
+    token = service.login(username="admin", password="admin123")["token"]
+
+    # Real SQLite session reports sqlite:* store metadata.
+    sqlite_status = service.get_status(token=token)
+    assert sqlite_status["credential_store"] == "sqlite:app_settings"
+    assert sqlite_status["session_store"] == "sqlite:auth_sessions"
+
+    # Simulated PostgreSQL dialect reports postgresql:* store metadata.
+    real_factory = service.session_factory
+
+    class _PostgresDialectSessionProxy:
+        def __init__(self, inner):
+            self._inner = inner
+            self.bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+        def __enter__(self):
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return self._inner.__exit__(exc_type, exc, tb)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    monkeypatch.setattr(
+        service,
+        "session_factory",
+        lambda: _PostgresDialectSessionProxy(real_factory()),
+    )
+
+    pg_status = service.get_status(token=token)
+    assert pg_status["credential_store"] == "postgresql:app_settings"
+    assert pg_status["session_store"] == "postgresql:auth_sessions"
