@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from app.core.deps import UserPrincipal, get_current_user
 from app.services.app_settings import (
     AppSettingsService,
     AppSettingsServiceError,
@@ -58,13 +59,6 @@ def _app_settings() -> AppSettingsService:
 
 def _state() -> StateStore:
     return get_state_store()
-
-
-def _require_auth(token: str | None) -> str:
-    try:
-        return _session().require_username(token)
-    except SessionServiceError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 def _session_http(exc: SessionServiceError):
@@ -129,9 +123,9 @@ async def update_auth(
 
 @router.get("/settings/app")
 async def get_settings_app(
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _require_auth(x_auth_token)
+    del user
     state = _state()
     app_settings = _app_settings()
     values = app_settings.get_values()
@@ -171,9 +165,8 @@ async def _restart_required() -> bool:
 @router.post("/settings/app")
 async def update_settings_app(
     body: SettingsBody,
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _require_auth(x_auth_token)
     state = _state()
     app_settings = _app_settings()
     # Validate every input before persisting anything so a 400 (e.g. for
@@ -195,7 +188,7 @@ async def update_settings_app(
     state.set_value(_AUTO_START_TRAP_RECEIVER_KEY, bool(body.auto_start_trap_receiver))
     state.set_value(_MIB_AUTO_FETCH_KEY, bool(body.mib_auto_fetch))
     state.set_value(_MIB_REMOTE_SOURCES_KEY, normalized_sources)
-    return await get_settings_app(x_auth_token=x_auth_token)
+    return await get_settings_app(user=user)
 
 
 @router.get("/healthz/ui")

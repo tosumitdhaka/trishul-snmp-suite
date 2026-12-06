@@ -4,19 +4,12 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.params import Query as _QueryParam
 
+from app.core.deps import UserPrincipal, get_current_user
 from app.services.bundles import BundleService, BundleServiceError
 from app.services.realtime import broadcast_mibs, broadcast_stats
-from app.services.session import SessionService, SessionServiceError
-
-
-def _require_authenticated_user(token: str | None) -> str:
-    try:
-        return SessionService().require_username(token)
-    except SessionServiceError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 def _ctx() -> tuple[Any, Any, BundleService]:
@@ -36,10 +29,10 @@ router = APIRouter()
 
 @router.get("/bundles")
 def list_bundles(
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
     """List bundle sets with lifecycle metadata."""
-    _require_authenticated_user(x_auth_token)
+    del user
     _settings, _state, bundle_service = _ctx()
     state = bundle_service.list_state()
     return {
@@ -53,10 +46,10 @@ def list_bundles(
 @router.get("/bundles/{bundle_set_id}")
 def get_bundle_detail(
     bundle_set_id: int,
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Fetch a bundle set's detail (modules, manifest, compile runs)."""
-    _require_authenticated_user(x_auth_token)
+    del user
     _settings, _state, bundle_service = _ctx()
     try:
         return bundle_service.get_bundle(bundle_set_id)
@@ -68,14 +61,14 @@ def get_bundle_detail(
 def diff_bundle(
     bundle_set_id: int,
     against: int | None = Query(default=None),
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Diff a bundle set against the active bundle (or an explicit pair).
 
     Identical ``content_hash`` values short-circuit to ``{identical: true}``
     with no per-module comparison.
     """
-    _require_authenticated_user(x_auth_token)
+    del user
     _settings, _state, bundle_service = _ctx()
     if isinstance(against, _QueryParam):
         # Direct-call contract tests invoke this route as a plain function
@@ -105,10 +98,10 @@ def diff_bundle(
 @router.post("/bundles/{bundle_set_id}/activate")
 async def activate_bundle(
     bundle_set_id: int,
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Activate a bundle set (rollback path), loading it before the pointer commit."""
-    _require_authenticated_user(x_auth_token)
+    del user
     _settings, _state, bundle_service = _ctx()
     try:
         result = await asyncio.to_thread(bundle_service.activate_bundle, bundle_set_id)
