@@ -1,4 +1,4 @@
-"""Create the initial 2.0.0 SQLite schema."""
+"""Create the initial 2.0.0 schema."""
 
 from __future__ import annotations
 
@@ -12,6 +12,9 @@ depends_on = None
 
 
 def upgrade() -> None:
+    dialect_name = op.get_bind().dialect.name
+    is_active_default = sa.false() if dialect_name == "postgresql" else sa.text("0")
+
     op.create_table(
         "app_settings",
         sa.Column("key", sa.String(length=120), nullable=False),
@@ -48,7 +51,7 @@ def upgrade() -> None:
         sa.Column(
             "is_active",
             sa.Boolean(),
-            server_default=sa.text("0"),
+            server_default=is_active_default,
             nullable=False,
         ),
         sa.Column(
@@ -362,25 +365,26 @@ def upgrade() -> None:
         unique=False,
     )
 
-    op.execute(
-        """
-        CREATE VIRTUAL TABLE notification_event_search
-        USING fts5(
-            event_id UNINDEXED,
-            bundle_set_id UNINDEXED,
-            direction UNINDEXED,
-            pdu_type,
-            community,
-            source_host,
-            target_host,
-            notification_name,
-            notification_oid,
-            notification_description,
-            event_text,
-            tokenize = 'porter unicode61'
+    if dialect_name == "sqlite":
+        op.execute(
+            """
+            CREATE VIRTUAL TABLE notification_event_search
+            USING fts5(
+                event_id UNINDEXED,
+                bundle_set_id UNINDEXED,
+                direction UNINDEXED,
+                pdu_type,
+                community,
+                source_host,
+                target_host,
+                notification_name,
+                notification_oid,
+                notification_description,
+                event_text,
+                tokenize = 'porter unicode61'
+            )
+            """
         )
-        """
-    )
 
     op.create_table(
         "auth_sessions",
@@ -412,7 +416,8 @@ def downgrade() -> None:
     op.drop_index("ix_auth_sessions_username", table_name="auth_sessions")
     op.drop_table("auth_sessions")
 
-    op.execute("DROP TABLE notification_event_search")
+    if op.get_bind().dialect.name == "sqlite":
+        op.execute("DROP TABLE notification_event_search")
     op.drop_index("ix_notification_events_recorded_at", table_name="notification_events")
     op.drop_index("ix_notification_events_notification_name", table_name="notification_events")
     op.drop_index("ix_notification_events_notification_oid", table_name="notification_events")

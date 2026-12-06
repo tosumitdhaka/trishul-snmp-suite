@@ -16,6 +16,11 @@ depends_on = None
 
 
 def upgrade() -> None:
+    dialect_name = op.get_bind().dialect.name
+    active_predicate = (
+        sa.text("is_active = TRUE") if dialect_name == "postgresql" else sa.text("is_active = 1")
+    )
+
     op.execute(
         sa.text(
             "CREATE INDEX IF NOT EXISTS ix_notification_events_dir_recorded_id "
@@ -25,7 +30,7 @@ def upgrade() -> None:
     op.execute(
         sa.text(
             "CREATE INDEX IF NOT EXISTS ix_bundle_sets_is_active "
-            "ON bundle_sets (is_active) WHERE is_active = 1"
+            f"ON bundle_sets (is_active) WHERE {active_predicate}"
         )
     )
     op.execute(
