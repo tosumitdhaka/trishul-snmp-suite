@@ -1,6 +1,6 @@
 # Roadmap
 
-This file tracks the shipped `2.0.x`, `2.1.0`, `2.2.x`, and `2.3.0` release lines and
+This file tracks the shipped `2.0.x`, `2.1.0`, `2.2.x`, `2.3.0`, and `2.4.0` release lines and
 the follow-up queue.
 
 The temporary `2.0.0` and `2.1.0` planning workspaces were removed from the
@@ -9,7 +9,7 @@ status and [issue_tracker.md](issue_tracker.md) for slice and backlog tracking.
 
 ## Current Delivery State
 
-`2.3.0` is the current shipped release. The initial `2.0.0` implementation
+`2.4.0` is the current shipped release. The initial `2.0.0` implementation
 slices `S0` through `S13` remain `Done`.
 
 ## Delivered In The 2.0.x Line
@@ -51,6 +51,13 @@ slices `S0` through `S13` remain `Done`.
 - MIB browser constraint badges (range/size/enum/bits), inline recompile notices, ETag-cached OID index, and sticky detail actions
 - Community-string redaction across list payloads, the live WS push, and exports
 - Performance: single-scan MIB status inventory, compile lock without held DB sessions, change-only table re-rendering, WS-aware polling
+
+## Delivered In 2.4.0
+
+- **Upstream Library Upgrades & 7–9× Live SNMP Runtime Speedup**: Upgraded to `trishul-smi==0.6.0` and `trishul-snmp==0.7.2`, adopted `SnmpClientPool` (single shared UDP socket), in-memory lazy `MibBundle` caching, non-blocking MIB compiles (`asyncio.to_thread`), debounced responder stats/WS broadcasts, and SQLite WAL mode with throttled session writes. See [Benchmarks](benchmarks.md) and [v2.4.0 Hardening & Remediation Plan](reviews/v2.4.0-remediation-plan.md).
+- **Opt-In Permissive MIB Validation (#44)**: Added persisted `mib_permissive_mode` setting (default `False`, exposed in `Settings`) with contextual `trishul-smi 0.6.0` parse diagnostics and compiler warnings.
+- **Frontend Performance & Stability (#39)**: Added workspace `ErrorBoundary`, `React.lazy` workspace code-splitting, external `useSyncExternalStore` telemetry store isolating high-frequency WS events, and Issue #39 fixes.
+- **Security & DevOps Hardening**: `scrypt` password hashing with transparent legacy migration, login rate limiting, `@mib@` SSRF guard, WebSocket `Origin` enforcement and logout teardown, non-root `USER trishul` container with `cap_drop: ALL`, installer `restore_data()` injection fix, and unified backend/frontend CI.
 
 ## Delivered In 2.3.0
 

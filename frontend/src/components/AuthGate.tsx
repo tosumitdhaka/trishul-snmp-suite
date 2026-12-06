@@ -57,7 +57,7 @@ export const AuthGate: React.FC = () => {
             </div>
             <div>
               <dt className="text-[var(--tui-ink-muted)]">Release</dt>
-              <dd className="mt-1 font-mono text-[var(--tui-ink-primary)]">v{meta?.version || '2.3.0'}</dd>
+              <dd className="mt-1 font-mono text-[var(--tui-ink-primary)]">v{meta?.version || '2.4.0'}</dd>
             </div>
           </dl>
         </div>
