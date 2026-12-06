@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from sqlalchemy import select, text
 from sqlalchemy.dialects import postgresql, sqlite
 
@@ -261,9 +264,28 @@ def test_state_store_increment_counter_compiles_for_postgres_and_runs_on_sqlite(
     assert "ON CONFLICT (key) DO UPDATE SET" in pg_sql
     assert "greatest(" in pg_sql.lower()
     assert "RETURNING" in pg_sql
+    assert "'{}'::text[]" in pg_sql
+    assert pg_sql.count("'{}'::text[]") == 2
 
     store = StateStore(isolated_db["session_factory"])
     assert store.increment_counter("stats.walks_executed", 2) == 2
     assert store.increment_counter("stats.walks_executed", 5) == 7
     assert store.increment_counter("stats.walks_executed", -10) == 0
     assert store.counter("stats.walks_executed") == 0
+
+
+def test_alembic_env_validates_version_table_identifier(tmp_path, monkeypatch):
+    backend_dir = Path(__file__).resolve().parents[3]
+    alembic_cfg = Config(str(backend_dir / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    alembic_cfg.set_main_option("sqlalchemy.url", f"sqlite:///{tmp_path / 'alembic_test.db'}")
+    alembic_cfg.attributes["use_existing_app_logging"] = True
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("TRISHUL_DB_PATH", raising=False)
+    monkeypatch.delenv("TRISHUL_DATA_DIR", raising=False)
+    monkeypatch.delenv("TRISHUL_DB_SCHEMA", raising=False)
+    monkeypatch.setenv("TRISHUL_ALEMBIC_VERSION_TABLE", "bad;DROP TABLE users")
+
+    with pytest.raises(ValueError, match="Invalid TRISHUL_ALEMBIC_VERSION_TABLE identifier"):
+        command.upgrade(alembic_cfg, "head")

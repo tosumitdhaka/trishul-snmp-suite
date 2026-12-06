@@ -9,7 +9,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import Integer, cast, func, select
+from sqlalchemy import Integer, cast, func, literal_column, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
@@ -63,8 +63,9 @@ def _build_increment_counter_stmt(dialect_name: str, key: str, delta: int):
     """Build a dialect-safe atomic upsert + RETURNING statement for counters."""
     initial_value = max(0, delta)
     if dialect_name == "postgresql":
+        empty_path = literal_column("'{}'::text[]")
         current_int = func.coalesce(
-            cast(func.nullif(AppSetting.value_json.op("#>>")("{}"), ""), Integer),
+            cast(func.nullif(AppSetting.value_json.op("#>>")(empty_path), ""), Integer),
             0,
         )
         new_value = func.to_json(func.greatest(0, current_int + delta))
@@ -78,7 +79,7 @@ def _build_increment_counter_stmt(dialect_name: str, key: str, delta: int):
                     "updated_at": func.current_timestamp(),
                 },
             )
-            .returning(cast(AppSetting.value_json.op("#>>")("{}"), Integer))
+            .returning(cast(AppSetting.value_json.op("#>>")(empty_path), Integer))
         )
 
     new_value = func.max(

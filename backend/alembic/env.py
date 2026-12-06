@@ -25,7 +25,13 @@ database_url = (
     or settings.database_url
 )
 
-version_table = (os.getenv("TRISHUL_ALEMBIC_VERSION_TABLE") or "").strip() or "alembic_version"
+raw_version_table = (os.getenv("TRISHUL_ALEMBIC_VERSION_TABLE") or "").strip()
+if raw_version_table and not _SCHEMA_NAME_RE.fullmatch(raw_version_table):
+    raise ValueError(
+        f"Invalid TRISHUL_ALEMBIC_VERSION_TABLE identifier: {raw_version_table!r}"
+    )
+version_table = raw_version_table or "alembic_version"
+
 raw_db_schema = (os.getenv("TRISHUL_DB_SCHEMA") or "").strip()
 if raw_db_schema and not _SCHEMA_NAME_RE.fullmatch(raw_db_schema):
     raise ValueError(f"Invalid TRISHUL_DB_SCHEMA identifier: {raw_db_schema!r}")
@@ -81,8 +87,6 @@ def run_migrations_online() -> None:
         is_conn_sqlite = connection.dialect.name == "sqlite"
         is_conn_postgres = connection.dialect.name == "postgresql"
         conn_schema = db_schema if is_conn_postgres else None
-        if conn_schema:
-            connection.execute(text(f'SET search_path TO "{conn_schema}", public'))
 
         configure_kwargs: dict[str, object] = {
             "connection": connection,
@@ -98,6 +102,8 @@ def run_migrations_online() -> None:
         context.configure(**configure_kwargs)
 
         with context.begin_transaction():
+            if conn_schema:
+                connection.execute(text(f'SET search_path TO "{conn_schema}", public'))
             context.run_migrations()
 
 
