@@ -5,6 +5,8 @@ import asyncio
 import pytest
 from fastapi import HTTPException
 
+from app.core.deps import get_current_user
+
 pytestmark = pytest.mark.contract
 
 
@@ -28,7 +30,7 @@ def test_settings_routes_manage_session_and_app_preferences(isolated_db, monkeyp
         "user": "admin",
     }
 
-    default_settings = asyncio.run(settings_module.get_settings_app(x_auth_token=token))
+    default_settings = asyncio.run(settings_module.get_settings_app(user=get_current_user(token)))
     assert default_settings["session_timeout"] == 3600
     assert default_settings["mib_permissive_mode"] is False
     assert default_settings["mib_remote_sources"] == []
@@ -43,7 +45,7 @@ def test_settings_routes_manage_session_and_app_preferences(isolated_db, monkeyp
                 mib_permissive_mode=True,
                 mib_remote_sources=["https://example.invalid/@mib@"],
             ),
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert updated_settings["session_timeout"] == 7200
@@ -65,7 +67,7 @@ def test_settings_routes_manage_session_and_app_preferences(isolated_db, monkeyp
                 mib_auto_fetch=True,
                 mib_remote_sources=[],
             ),
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert settled_settings["restart_required"] is False
@@ -105,7 +107,7 @@ def test_update_auth_allows_password_change_but_rejects_username_rename(isolated
     assert update["reauth_required"] is True
 
     with pytest.raises(HTTPException) as excinfo:
-        asyncio.run(settings_module.get_settings_app(x_auth_token=token))
+        asyncio.run(settings_module.get_settings_app(user=get_current_user(token)))
     assert excinfo.value.status_code == 401
 
     relogin = _login(settings_module, username="admin", password="betterpass")
@@ -199,7 +201,7 @@ def test_update_settings_app_rejects_invalid_remote_sources(isolated_db):
                     mib_auto_fetch=True,
                     mib_remote_sources=["https://example.invalid/mibs/IF-MIB"],
                 ),
-                x_auth_token=token,
+                user=get_current_user(token),
             )
         )
     assert excinfo.value.status_code == 400
@@ -212,7 +214,7 @@ def test_update_settings_app_rejects_invalid_remote_sources(isolated_db):
                 settings_module.SettingsBody(
                     mib_remote_sources=["ftp://example.invalid/mibs/@mib@"],
                 ),
-                x_auth_token=token,
+                user=get_current_user(token),
             )
         )
     assert excinfo.value.status_code == 400
@@ -230,14 +232,14 @@ def test_update_settings_app_rejects_invalid_remote_sources(isolated_db):
                     settings_module.SettingsBody(
                         mib_remote_sources=[ssrf_url],
                     ),
-                    x_auth_token=token,
+                    user=get_current_user(token),
                 )
             )
         assert excinfo.value.status_code == 400
 
     # Nothing was persisted by the failed attempts — sources AND the other
     # settings (autostart flags, session_timeout, auto-fetch) stay at defaults.
-    unchanged = asyncio.run(settings_module.get_settings_app(x_auth_token=token))
+    unchanged = asyncio.run(settings_module.get_settings_app(user=get_current_user(token)))
     assert unchanged["mib_remote_sources"] == []
     assert unchanged["auto_start_simulator"] is False
     assert unchanged["auto_start_trap_receiver"] is False
@@ -256,7 +258,7 @@ def test_update_settings_app_rejects_invalid_remote_sources(isolated_db):
                     "   ",
                 ],
             ),
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert saved["mib_remote_sources"] == [
@@ -292,7 +294,7 @@ def test_restart_required_tracks_settings_versus_runtime_state(isolated_db, monk
                     auto_start_trap_receiver=flags["trap"],
                     mib_remote_sources=[],
                 ),
-                x_auth_token=token,
+                user=get_current_user(token),
             )
         )["restart_required"]
 

@@ -5,6 +5,8 @@ import asyncio
 import pytest
 from fastapi import HTTPException
 
+from app.core.deps import get_current_user
+
 pytestmark = pytest.mark.contract
 
 
@@ -51,7 +53,7 @@ def test_walk_route_delegates_request_flags_and_returns_service_payload(isolated
                 parse=True,
                 use_mibs=True,
             ),
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert parsed["mode"] == "parsed"
@@ -71,7 +73,7 @@ def test_walk_route_delegates_request_flags_and_returns_service_payload(isolated
                 bulk=False,
                 max_repetitions=25,
             ),
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert raw == {
@@ -112,7 +114,7 @@ def test_walk_route_requires_auth_and_translates_service_errors(isolated_db, mon
                     community="public",
                     oid="1.3.6.1.2.1.1",
                 ),
-                x_auth_token=None,
+                user=get_current_user(None),
             )
         )
     assert excinfo.value.status_code == 401
@@ -133,7 +135,7 @@ def test_walk_route_requires_auth_and_translates_service_errors(isolated_db, mon
                     community="public",
                     oid="1.3.6.1.2.1.1",
                 ),
-                x_auth_token=_login_token(),
+                user=get_current_user(_login_token()),
             )
         )
     assert excinfo.value.status_code == 400
@@ -168,7 +170,7 @@ def test_walk_route_validates_and_passes_timeout_retries_bulk_and_max_repetition
                 community="public",
                 oid="1.3.6.1.2.1.1",
             ),
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert calls[0]["timeout_ms"] == 2000
@@ -188,7 +190,7 @@ def test_walk_route_validates_and_passes_timeout_retries_bulk_and_max_repetition
                 bulk=False,
                 max_repetitions=50,
             ),
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert calls[1]["timeout_ms"] == 5000
@@ -240,7 +242,7 @@ def test_walk_route_does_not_duplicate_stats_broadcast(isolated_db, monkeypatch)
                 community="public",
                 oid="1.3.6.1.2.1.1",
             ),
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert result == {"mode": "raw", "count": 0, "data": []}
