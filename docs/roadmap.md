@@ -1,6 +1,6 @@
 # Roadmap
 
-This file tracks the shipped `2.0.x`, `2.1.0`, `2.2.x`, `2.3.0`, and `2.4.0` release lines and
+This file tracks the shipped `2.0.x`, `2.1.0`, `2.2.x`, `2.3.0`, `2.4.0`, and `2.5.0` release lines and
 the follow-up queue.
 
 The temporary `2.0.0` and `2.1.0` planning workspaces were removed from the
@@ -9,7 +9,7 @@ status and [issue_tracker.md](issue_tracker.md) for slice and backlog tracking.
 
 ## Current Delivery State
 
-`2.4.0` is the current shipped release. The initial `2.0.0` implementation
+`2.5.0` is the current shipped release. The initial `2.0.0` implementation
 slices `S0` through `S13` remain `Done`.
 
 ## Delivered In The 2.0.x Line
@@ -51,6 +51,13 @@ slices `S0` through `S13` remain `Done`.
 - MIB browser constraint badges (range/size/enum/bits), inline recompile notices, ETag-cached OID index, and sticky detail actions
 - Community-string redaction across list payloads, the live WS push, and exports
 - Performance: single-scan MIB status inventory, compile lock without held DB sessions, change-only table re-rendering, WS-aware polling
+
+## Delivered In 2.5.0
+
+- **Backend Modularization & Embeddability**: Extracted two cleanly bounded internal packages — `trishul-mib-manager` (`backend/packages/trishul_mib_manager/`) and `trishul-snmp-lab` (`backend/packages/trishul_snmp_lab/`) — with `mount_mib_manager(...)` / `mount_snmp_lab(...)` FastAPI factories, formal `MibProvider` protocol + zero-overhead `InProcessMibProvider`, and cross-module `EventBus` (`mib.bundle.activated`).
+- **Injectable Auth & DI Container**: Replaced duplicated route auth helpers with `UserPrincipal` + overrideable `get_current_user` and moved runtime dependencies into `app.state.container` (`AppContainer`) so external host apps (such as `trishul-fcaps-core`) can mount both modules with SSO without `create_app()`.
+- **PostgreSQL Parity & Dialect-Aware Search**: Added `NotificationSearchAdapter` (`SqliteFts5SearchAdapter` + `PostgresTsvectorSearchAdapter`), configurable schema prefix (`TRISHUL_DB_SCHEMA`), and dialect-safe Alembic migrations while keeping existing SQLite volumes 100% compatible.
+- **Configurable Frontend API Base Paths**: Added `CORE_API_BASE`, `MIB_API_BASE`, and `SNMP_API_BASE` (defaulting to `/api`) in `frontend/src/lib/api.ts` so the same React 19 UI works standalone or mounted under host prefixes. See [v2.5.0 Modularization Plan](plans/v2.5.0-modularization-plan.md).
 
 ## Delivered In 2.4.0
 

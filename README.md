@@ -46,7 +46,7 @@ curl -LfsS -o install-trishul-snmp-suite.sh \
 ```
 
 If you want to pin the installer to a specific release, replace `main` in the
-URL with a release tag such as `v2.4.0`.
+URL with a release tag such as `v2.5.0`.
 
 From a local checkout, start the published image with:
 
@@ -97,7 +97,7 @@ Examples:
 If you need the pinned merged runtime from the old line:
 
 This section is intentional compatibility guidance for coexistence or rollback,
-not the normal `2.4.0` runtime path.
+not the normal `2.5.0` runtime path.
 
 ```bash
 ./install-trishul-snmp-suite-v1.4.1.sh up
@@ -123,7 +123,7 @@ It also accepts the same `--platform` and `--image` overrides.
 
 ## Runtime Model
 
-The current `2.4.0` path is built around:
+The current `2.5.0` path is built around:
 
 - `backend/app` as the live FastAPI runtime
 - `frontend/` (React 19, Vite, TypeScript, Tailwind CSS v4) built into `frontend/dist`
@@ -188,10 +188,12 @@ For Docker-backed local validation:
 
 ## Roadmap
 
-The `2.4.0` release hardens and accelerates the React 19 / TypeScript workbench
-introduced in `2.3.0` with `trishul-smi 0.6.0` + `trishul-snmp 0.7.2`, 7–9×
-live SNMP runtime speedups, opt-in Permissive MIB Validation, and security/CI
-hardening.
+The `2.5.0` release modularizes the backend into two embeddable internal
+packages (`trishul-mib-manager` and `trishul-snmp-lab`) with injectable
+`UserPrincipal` auth, `MibProvider` + `EventBus` DI, PostgreSQL search parity
+(`NotificationSearchAdapter`), and configurable frontend API base paths
+(`MIB_API_BASE` / `SNMP_API_BASE`), while preserving `v2.4.0`'s 7–9× live SNMP
+runtime speedups and 100% standalone backward compatibility.
 
 The next planned follow-up keeps the current operator shell and adds schema
 depth and protocol reach: display hints, SMIv1 generic-trap decoding, a
