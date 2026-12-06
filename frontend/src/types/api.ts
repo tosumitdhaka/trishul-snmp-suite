@@ -31,6 +31,7 @@ export interface AppSettings {
   auto_start_trap_receiver: boolean;
   session_timeout: number;
   mib_auto_fetch: boolean;
+  mib_permissive_mode: boolean;
   mib_remote_sources: string[];
   restart_required?: boolean;
 }
