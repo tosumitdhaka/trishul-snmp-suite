@@ -18,7 +18,7 @@ import {
   evaluatePasswordStrength,
   validateRemoteSourceUrl,
 } from '../lib/workbench';
-import { SecretInput, StatusLabel } from '../components/UiPrimitives';
+import { SecretInput, StatusLabel, SwitchToggle } from '../components/UiPrimitives';
 
 export const SettingsWorkspace: React.FC = () => {
   const { meta, username, notify, confirm, refreshLiveState, invalidateLocalSession } =
@@ -40,6 +40,14 @@ export const SettingsWorkspace: React.FC = () => {
   const [mibAutoFetch, setMibAutoFetch] = useState(false);
   const [mibPermissiveMode, setMibPermissiveMode] = useState(false);
   const [remoteSourcesText, setRemoteSourcesText] = useState('');
+  const [savedPrefs, setSavedPrefs] = useState<{
+    autoStartSimulator: boolean;
+    autoStartTrapReceiver: boolean;
+    sessionTimeoutSec: number;
+    mibAutoFetch: boolean;
+    mibPermissiveMode: boolean;
+    remoteSourcesText: string;
+  } | null>(null);
   const [restartRequired, setRestartRequired] = useState(false);
   const [resettingStats, setResettingStats] = useState(false);
   const [exportingStats, setExportingStats] = useState(false);
@@ -49,12 +57,21 @@ export const SettingsWorkspace: React.FC = () => {
     setLoadError(null);
     try {
       const cfg = await api.getAppSettings();
-      setAutoStartSimulator(Boolean(cfg.auto_start_simulator));
-      setAutoStartTrapReceiver(Boolean(cfg.auto_start_trap_receiver));
-      setSessionTimeoutSec(Number(cfg.session_timeout || 86400));
-      setMibAutoFetch(Boolean(cfg.mib_auto_fetch));
-      setMibPermissiveMode(Boolean(cfg.mib_permissive_mode));
-      setRemoteSourcesText((cfg.mib_remote_sources || []).join('\n'));
+      const nextSnapshot = {
+        autoStartSimulator: Boolean(cfg.auto_start_simulator),
+        autoStartTrapReceiver: Boolean(cfg.auto_start_trap_receiver),
+        sessionTimeoutSec: Number(cfg.session_timeout || 86400),
+        mibAutoFetch: Boolean(cfg.mib_auto_fetch),
+        mibPermissiveMode: Boolean(cfg.mib_permissive_mode),
+        remoteSourcesText: (cfg.mib_remote_sources || []).join('\n'),
+      };
+      setAutoStartSimulator(nextSnapshot.autoStartSimulator);
+      setAutoStartTrapReceiver(nextSnapshot.autoStartTrapReceiver);
+      setSessionTimeoutSec(nextSnapshot.sessionTimeoutSec);
+      setMibAutoFetch(nextSnapshot.mibAutoFetch);
+      setMibPermissiveMode(nextSnapshot.mibPermissiveMode);
+      setRemoteSourcesText(nextSnapshot.remoteSourcesText);
+      setSavedPrefs(nextSnapshot);
       setRestartRequired(Boolean(cfg.restart_required));
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to load application settings';
@@ -76,6 +93,26 @@ export const SettingsWorkspace: React.FC = () => {
       .filter(Boolean);
     return lines.map((line) => validateRemoteSourceUrl(line)).filter((e): e is string => Boolean(e));
   }, [remoteSourcesText]);
+
+  const isPrefsDirty = useMemo(() => {
+    if (!savedPrefs) return false;
+    return (
+      autoStartSimulator !== savedPrefs.autoStartSimulator ||
+      autoStartTrapReceiver !== savedPrefs.autoStartTrapReceiver ||
+      sessionTimeoutSec !== savedPrefs.sessionTimeoutSec ||
+      mibAutoFetch !== savedPrefs.mibAutoFetch ||
+      mibPermissiveMode !== savedPrefs.mibPermissiveMode ||
+      remoteSourcesText !== savedPrefs.remoteSourcesText
+    );
+  }, [
+    savedPrefs,
+    autoStartSimulator,
+    autoStartTrapReceiver,
+    sessionTimeoutSec,
+    mibAutoFetch,
+    mibPermissiveMode,
+    remoteSourcesText,
+  ]);
 
   const passwordStrength = useMemo(
     () => evaluatePasswordStrength(nextPassword),
@@ -143,12 +180,21 @@ export const SettingsWorkspace: React.FC = () => {
         mib_permissive_mode: mibPermissiveMode,
         mib_remote_sources: sources,
       });
-      setAutoStartSimulator(Boolean(updated.auto_start_simulator));
-      setAutoStartTrapReceiver(Boolean(updated.auto_start_trap_receiver));
-      setSessionTimeoutSec(Number(updated.session_timeout || 86400));
-      setMibAutoFetch(Boolean(updated.mib_auto_fetch));
-      setMibPermissiveMode(Boolean(updated.mib_permissive_mode));
-      setRemoteSourcesText((updated.mib_remote_sources || []).join('\n'));
+      const nextSnapshot = {
+        autoStartSimulator: Boolean(updated.auto_start_simulator),
+        autoStartTrapReceiver: Boolean(updated.auto_start_trap_receiver),
+        sessionTimeoutSec: Number(updated.session_timeout || 86400),
+        mibAutoFetch: Boolean(updated.mib_auto_fetch),
+        mibPermissiveMode: Boolean(updated.mib_permissive_mode),
+        remoteSourcesText: (updated.mib_remote_sources || []).join('\n'),
+      };
+      setAutoStartSimulator(nextSnapshot.autoStartSimulator);
+      setAutoStartTrapReceiver(nextSnapshot.autoStartTrapReceiver);
+      setSessionTimeoutSec(nextSnapshot.sessionTimeoutSec);
+      setMibAutoFetch(nextSnapshot.mibAutoFetch);
+      setMibPermissiveMode(nextSnapshot.mibPermissiveMode);
+      setRemoteSourcesText(nextSnapshot.remoteSourcesText);
+      setSavedPrefs(nextSnapshot);
       setRestartRequired(Boolean(updated.restart_required));
       notify(
         updated.restart_required
@@ -223,7 +269,7 @@ export const SettingsWorkspace: React.FC = () => {
                   Runtime &amp; MIB Preferences
                 </h2>
                 <p className="text-[11px] text-[var(--tui-ink-muted)] truncate">
-                  Autostart behavior, session expiration, and dependency sources
+                  Autostart, session timeout & MIB sources
                 </p>
               </div>
             </div>
@@ -258,46 +304,46 @@ export const SettingsWorkspace: React.FC = () => {
             </div>
           ) : (
             <form onSubmit={handleSaveAppSettings} className="p-4 space-y-4">
-              <label className="flex items-start justify-between gap-4 cursor-pointer">
-                <div>
+              <div className="flex items-start justify-between gap-4">
+                <label htmlFor="tui-autostart-simulator" className="cursor-pointer flex-1">
                   <div className="text-xs font-medium text-[var(--tui-ink-primary)]">
-                    Autostart SNMP Simulator
+                    Autostart SNMP simulator
                   </div>
                   <div className="text-[11px] text-[var(--tui-ink-muted)]">
                     Start the UDP responder automatically when the server boots.
                   </div>
-                </div>
-                <input
-                  type="checkbox"
+                </label>
+                <SwitchToggle
+                  id="tui-autostart-simulator"
                   checked={autoStartSimulator}
-                  onChange={(e) => setAutoStartSimulator(e.target.checked)}
-                  className="mt-0.5 accent-[var(--tui-brand)]"
+                  onChange={setAutoStartSimulator}
+                  className="mt-0.5"
                 />
-              </label>
+              </div>
 
-              <label className="flex items-start justify-between gap-4 cursor-pointer pt-3 border-t border-[var(--tui-border-subtle)]">
-                <div>
+              <div className="flex items-start justify-between gap-4 pt-3 border-t border-[var(--tui-border-subtle)]">
+                <label htmlFor="tui-autostart-trap" className="cursor-pointer flex-1">
                   <div className="text-xs font-medium text-[var(--tui-ink-primary)]">
-                    Autostart Trap Receiver
+                    Autostart trap receiver
                   </div>
                   <div className="text-[11px] text-[var(--tui-ink-muted)]">
                     Begin listening for incoming SNMPv2c Trap/Inform PDUs on boot.
                   </div>
-                </div>
-                <input
-                  type="checkbox"
+                </label>
+                <SwitchToggle
+                  id="tui-autostart-trap"
                   checked={autoStartTrapReceiver}
-                  onChange={(e) => setAutoStartTrapReceiver(e.target.checked)}
-                  className="mt-0.5 accent-[var(--tui-brand)]"
+                  onChange={setAutoStartTrapReceiver}
+                  className="mt-0.5"
                 />
-              </label>
+              </div>
 
               <div className="pt-3 border-t border-[var(--tui-border-subtle)]">
                 <label
                   htmlFor="tui-session-timeout"
                   className="block text-xs font-medium text-[var(--tui-ink-primary)] mb-1"
                 >
-                  Session Timeout (seconds)
+                  Session timeout (seconds)
                 </label>
                 <div className="flex items-center gap-3 flex-wrap">
                   <input
@@ -315,47 +361,47 @@ export const SettingsWorkspace: React.FC = () => {
                 </div>
               </div>
 
-              <label className="flex items-start justify-between gap-4 cursor-pointer pt-3 border-t border-[var(--tui-border-subtle)]">
-                <div>
+              <div className="flex items-start justify-between gap-4 pt-3 border-t border-[var(--tui-border-subtle)]">
+                <label htmlFor="tui-mib-autofetch" className="cursor-pointer flex-1">
                   <div className="text-xs font-medium text-[var(--tui-ink-primary)]">
-                    Enable MIB Dependency Auto-Fetch
+                    Enable MIB dependency auto-fetch
                   </div>
                   <div className="text-[11px] text-[var(--tui-ink-muted)]">
                     Allow pre-flight validation to reference configured remote MIB repositories.
                   </div>
-                </div>
-                <input
-                  type="checkbox"
+                </label>
+                <SwitchToggle
+                  id="tui-mib-autofetch"
                   checked={mibAutoFetch}
-                  onChange={(e) => setMibAutoFetch(e.target.checked)}
-                  className="mt-0.5 accent-[var(--tui-brand)]"
+                  onChange={setMibAutoFetch}
+                  className="mt-0.5"
                 />
-              </label>
+              </div>
 
-              <label className="flex items-start justify-between gap-4 cursor-pointer pt-3 border-t border-[var(--tui-border-subtle)]">
-                <div>
+              <div className="flex items-start justify-between gap-4 pt-3 border-t border-[var(--tui-border-subtle)]">
+                <label htmlFor="tui-mib-permissive" className="cursor-pointer flex-1">
                   <div className="text-xs font-medium text-[var(--tui-ink-primary)]">
-                    Permissive MIB Validation
+                    Permissive MIB validation
                   </div>
                   <div className="text-[11px] text-[var(--tui-ink-muted)]">
                     Accept non-strict vendor MIB enum labels and trailing commas as warnings;
                     disable for strict SMIv2.
                   </div>
-                </div>
-                <input
-                  type="checkbox"
+                </label>
+                <SwitchToggle
+                  id="tui-mib-permissive"
                   checked={mibPermissiveMode}
-                  onChange={(e) => setMibPermissiveMode(e.target.checked)}
-                  className="mt-0.5 accent-[var(--tui-brand)]"
+                  onChange={setMibPermissiveMode}
+                  className="mt-0.5"
                 />
-              </label>
+              </div>
 
               <div>
                 <label
                   htmlFor="tui-remote-sources"
                   className="block text-xs font-medium text-[var(--tui-ink-primary)] mb-1"
                 >
-                  Remote MIB Source URLs (one per line, include <code className="font-mono">@mib@</code>)
+                  Remote MIB source URLs (one per line, include <code className="font-mono">@mib@</code>)
                 </label>
                 <textarea
                   id="tui-remote-sources"
@@ -372,11 +418,12 @@ export const SettingsWorkspace: React.FC = () => {
                 )}
               </div>
 
-              <div className="pt-2 flex justify-end">
+              <div className="pt-2 flex items-center justify-end gap-3">
+                {isPrefsDirty && <StatusLabel tone="warning" label="Unsaved changes" />}
                 <button
                   type="submit"
-                  disabled={savingApp || Boolean(loadError) || remoteSourceErrors.length > 0}
-                  className="tui-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+                  disabled={!isPrefsDirty || savingApp || Boolean(loadError) || remoteSourceErrors.length > 0}
+                  className="tui-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold cursor-pointer"
                 >
                   <Save className="w-3.5 h-3.5" />
                   {savingApp ? 'Saving...' : 'Save Preferences'}
@@ -404,9 +451,9 @@ export const SettingsWorkspace: React.FC = () => {
             <div>
               <label
                 htmlFor="tui-auth-current"
-                className="block text-[11px] font-mono uppercase text-[var(--tui-ink-muted)] mb-1"
+                className="block text-xs font-medium text-[var(--tui-ink-primary)] mb-1"
               >
-                Current Password
+                Current password
               </label>
               <SecretInput
                 id="tui-auth-current"
@@ -421,9 +468,9 @@ export const SettingsWorkspace: React.FC = () => {
             <div>
               <label
                 htmlFor="tui-auth-user"
-                className="block text-[11px] font-mono uppercase text-[var(--tui-ink-muted)] mb-1"
+                className="block text-xs font-medium text-[var(--tui-ink-primary)] mb-1"
               >
-                Operator Username (Read-only)
+                Operator username (read-only)
               </label>
               <input
                 id="tui-auth-user"
@@ -443,9 +490,9 @@ export const SettingsWorkspace: React.FC = () => {
               <div>
                 <label
                   htmlFor="tui-auth-new"
-                  className="block text-[11px] font-mono uppercase text-[var(--tui-ink-muted)] mb-1"
+                  className="block text-xs font-medium text-[var(--tui-ink-primary)] mb-1"
                 >
-                  New Password
+                  New password
                 </label>
                 <SecretInput
                   id="tui-auth-new"
@@ -480,9 +527,9 @@ export const SettingsWorkspace: React.FC = () => {
               <div>
                 <label
                   htmlFor="tui-auth-confirm"
-                  className="block text-[11px] font-mono uppercase text-[var(--tui-ink-muted)] mb-1"
+                  className="block text-xs font-medium text-[var(--tui-ink-primary)] mb-1"
                 >
-                  Confirm Password
+                  Confirm password
                 </label>
                 <SecretInput
                   id="tui-auth-confirm"
@@ -564,7 +611,7 @@ export const SettingsWorkspace: React.FC = () => {
             </p>
             <div className="text-[11px] font-mono text-[var(--tui-ink-muted)] pt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
               {meta?.author && <span>Author: {meta.author} ·</span>}
-              <span>Shared Session &amp; Backend Contract</span>
+              <span>Workbench Runtime</span>
             </div>
           </div>
         </section>

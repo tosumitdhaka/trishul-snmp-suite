@@ -315,6 +315,16 @@
     filter: brightness(1.04);
   }
 
+  .tui-btn-primary:disabled {
+    background-image: none;
+    background-color: var(--tui-bg-muted);
+    color: var(--tui-ink-muted);
+    border-color: var(--tui-border-default);
+    box-shadow: none;
+    opacity: 1 !important;
+    cursor: not-allowed;
+  }
+
   .tui-control {
     background-color: var(--tui-bg-surface);
     color: var(--tui-ink-primary);

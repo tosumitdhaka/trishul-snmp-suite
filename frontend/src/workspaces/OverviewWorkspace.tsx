@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   ArrowRight,
   Bell,
@@ -22,7 +23,7 @@ import {
   useStats,
   useTrapStatus,
 } from '../context/telemetryStore';
-import { StatusLabel } from '../components/UiPrimitives';
+import { EmptyPane, StatusLabel } from '../components/UiPrimitives';
 import type { WorkspaceId } from '../types/api';
 
 export const OverviewWorkspace: React.FC = () => {
@@ -88,7 +89,7 @@ export const OverviewWorkspace: React.FC = () => {
     { label: 'Traps Sent', value: stats ? stats.traps.traps_sent_total : null },
     { label: 'Walks Executed', value: stats ? stats.walker.walks_executed : null },
     { label: 'OIDs Returned', value: stats ? stats.walker.oids_returned : null },
-    { label: 'MIB Sources', value: stats ? stats.mibs.upload_count : null },
+    { label: 'MIB Uploads', value: stats ? stats.mibs.upload_count : null },
     { label: 'Reloads', value: stats ? stats.mibs.reload_count : null },
   ];
 
@@ -338,9 +339,11 @@ export const OverviewWorkspace: React.FC = () => {
               ))}
 
             {recentTraps.length === 0 && simulatorLogs.length === 0 && (
-              <div className="py-12 px-6 text-center text-xs text-[var(--tui-ink-muted)]">
-                No runtime events yet. Start the SNMP Simulator or Trap Receiver above to stream live activity.
-              </div>
+              <EmptyPane
+                icon={<Activity className="w-5 h-5" />}
+                title="No runtime events yet"
+                description="Start the SNMP Simulator or Trap Receiver above to stream live activity."
+              />
             )}
           </div>
         </div>

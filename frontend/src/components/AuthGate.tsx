@@ -106,6 +106,7 @@ export const AuthGate: React.FC = () => {
               <input
                 id="next-login-user"
                 type="text"
+                autoFocus
                 autoComplete="username"
                 required
                 value={username}

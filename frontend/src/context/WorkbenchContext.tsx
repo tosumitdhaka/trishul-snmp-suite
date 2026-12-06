@@ -3,6 +3,7 @@ import {
   ApiError,
   api,
   clearStoredSession,
+  getApiBases,
   getStoredToken,
   getStoredUsername,
   setStoredSession,
@@ -144,6 +145,14 @@ function getInitialTheme(): ThemeMode {
   return 'light';
 }
 
+function buildCoreWebSocketUrl(token: string): string {
+  const coreBase = getApiBases().core.replace(/\/+$/, '');
+  const wsUrl = new URL(`${coreBase}/ws`, window.location.origin);
+  wsUrl.protocol = wsUrl.protocol === 'https:' || wsUrl.protocol === 'wss:' ? 'wss:' : 'ws:';
+  wsUrl.searchParams.set('token', token);
+  return wsUrl.toString();
+}
+
 const WorkbenchContext = createContext<WorkbenchContextValue | null>(null);
 
 export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -161,8 +170,10 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [mibSummary, setMibSummary] = useState<MibSummary | null>(null);
   const [mibRefreshVersion, setMibRefreshVersion] = useState(0);
   const [trapsPaused, setTrapsPaused] = useState(false);
-  const trapsPausedRef = useRef(false);
-  trapsPausedRef.current = trapsPaused;
+  const trapsPausedRef = useRef(trapsPaused);
+  useEffect(() => {
+    trapsPausedRef.current = trapsPaused;
+  }, [trapsPaused]);
 
   // Monotonic sequence counters prevent stale REST polls from clobbering newer WS events
   const liveSeqRef = useRef(0);
@@ -515,10 +526,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return;
       }
       telemetryStore.setWsStatus('connecting');
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const socket = new WebSocket(
-        `${proto}//${window.location.host}/api/ws?token=${encodeURIComponent(token)}`
-      );
+      const socket = new WebSocket(buildCoreWebSocketUrl(token));
       ws = socket;
 
       socket.onopen = () => {

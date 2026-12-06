@@ -30,6 +30,11 @@ import type { MibNodeRecord, WorkspaceId } from '../types/api';
 interface CommandAction extends PaletteItem {
   icon: React.ReactNode;
   run: () => void;
+  secondaryAction?: {
+    label: string;
+    title?: string;
+    run: () => void;
+  };
 }
 
 const CommandPaletteDialogContent: React.FC = () => {
@@ -55,7 +60,7 @@ const CommandPaletteDialogContent: React.FC = () => {
   const [mibResults, setMibResults] = useState<MibNodeRecord[]>([]);
   const [searchingMibs, setSearchingMibs] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  const optionRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
+  const optionRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const listboxId = useId();
   const baseId = useId();
 
@@ -286,6 +291,14 @@ const CommandPaletteDialogContent: React.FC = () => {
         }
         setPaletteOpen(false);
       },
+      secondaryAction: {
+        label: 'MIB Browser',
+        title: 'Open in MIB Browser (Shift+Enter)',
+        run: () => {
+          navigate('browser', { browseOid: node.oid, browseModule: node.module });
+          setPaletteOpen(false);
+        },
+      },
     }));
     return [...filtered, ...dynamicMibs];
   }, [baseActions, query, mibResults, navigate, setPaletteOpen]);
@@ -310,7 +323,12 @@ const CommandPaletteDialogContent: React.FC = () => {
       );
     } else if (e.key === 'Enter' && combinedItems[selectedIndex]) {
       e.preventDefault();
-      combinedItems[selectedIndex].run();
+      const selected = combinedItems[selectedIndex];
+      if (e.shiftKey && selected.secondaryAction) {
+        selected.secondaryAction.run();
+      } else {
+        selected.run();
+      }
     }
   };
 
@@ -384,15 +402,15 @@ const CommandPaletteDialogContent: React.FC = () => {
                   const active = globalIndex === selectedIndex;
                   const optionId = `${baseId}-opt-${globalIndex}`;
                   return (
-                    <button
+                    <div
                       key={action.id}
                       id={optionId}
                       ref={(node) => {
                         if (node) optionRefs.current.set(globalIndex, node);
                         else optionRefs.current.delete(globalIndex);
                       }}
-                      type="button"
                       role="option"
+                      tabIndex={-1}
                       aria-selected={active}
                       onMouseEnter={() => setSelectedIndex(globalIndex)}
                       onClick={action.run}
@@ -408,12 +426,29 @@ const CommandPaletteDialogContent: React.FC = () => {
                           {action.label}
                         </span>
                       </span>
-                      {action.hint && (
-                        <span className="font-mono text-[11px] text-[var(--tui-ink-muted)] truncate max-w-[230px]">
-                          {action.hint}
-                        </span>
-                      )}
-                    </button>
+                      <span className="flex items-center gap-2 shrink-0 max-w-[280px]">
+                        {action.hint && (
+                          <span className="font-mono text-[11px] text-[var(--tui-ink-muted)] truncate">
+                            {action.hint}
+                          </span>
+                        )}
+                        {action.secondaryAction && (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            title={action.secondaryAction.title}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              action.secondaryAction?.run();
+                            }}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--tui-border-control)] bg-[var(--tui-bg-surface)] hover:bg-[var(--tui-bg-hover)] text-[10px] font-mono font-semibold text-[var(--tui-ink-secondary)] hover:text-[var(--tui-ink-primary)] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                          >
+                            <span>Browse</span>
+                            <kbd className="text-[9px] text-[var(--tui-ink-muted)]">⇧↵</kbd>
+                          </button>
+                        )}
+                      </span>
+                    </div>
                   );
                 })}
               </div>
@@ -422,9 +457,9 @@ const CommandPaletteDialogContent: React.FC = () => {
         )}
       </div>
 
-      <div className="px-4 py-2 border-t border-[var(--tui-border-default)] bg-[var(--tui-bg-subtle)] flex items-center justify-between text-[11px] text-[var(--tui-ink-muted)]">
-        <span>OIDs open in Walker · Notifications open in Traps</span>
-        <span className="font-mono">↑↓ Navigate · ↵ Select</span>
+      <div className="px-4 py-2 border-t border-[var(--tui-border-default)] bg-[var(--tui-bg-subtle)] flex items-center justify-between gap-2 text-[11px] text-[var(--tui-ink-muted)]">
+        <span>OIDs: ↵ Walk · ⇧↵ MIB Browser · Notifications: ↵ Traps</span>
+        <span className="font-mono shrink-0">↑↓ Navigate · ↵ Select</span>
       </div>
     </Dialog.Content>
   );
