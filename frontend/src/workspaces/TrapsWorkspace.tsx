@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowDown,
+  ArrowUp,
   ArrowUpDown,
   BookOpen,
   ChevronLeft,
@@ -12,6 +14,7 @@ import {
   Pause,
   Play,
   Plus,
+  Radio,
   RefreshCw,
   RotateCcw,
   Search,
@@ -110,6 +113,21 @@ export const TrapsWorkspace: React.FC = () => {
   const [rxResolve, setRxResolve] = useState(trapStatus?.resolve_mibs ?? true);
   const [rxBusy, setRxBusy] = useState(false);
   const rxConfigDirtyRef = useRef(false);
+
+  // Live 1-second uptime ticker
+  const [liveUptime, setLiveUptime] = useState<number | null>(trapStatus?.uptime_seconds ?? null);
+
+  useEffect(() => {
+    setLiveUptime(trapStatus?.uptime_seconds ?? null);
+  }, [trapStatus?.uptime_seconds, trapStatus?.running]);
+
+  useEffect(() => {
+    if (!trapStatus?.running) return;
+    const id = window.setInterval(() => {
+      setLiveUptime((prev) => (prev == null ? 1 : prev + 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [trapStatus?.running]);
 
   // Composer state
   const [trapCatalog, setTrapCatalog] = useState<TrapCatalogItem[]>([]);
@@ -698,9 +716,9 @@ export const TrapsWorkspace: React.FC = () => {
       total: trapTotal ?? activeTrapsSource.length,
       lastReceived: latest ? formatRelativeTime(latest.timestamp) : '—',
       topSource: topCount > 0 ? `${topSource} (${topCount})` : '—',
-      uptime: formatUptime(trapStatus?.uptime_seconds),
+      uptime: formatUptime(liveUptime),
     };
-  }, [activeTrapsSource, trapTotal, trapStatus?.uptime_seconds]);
+  }, [activeTrapsSource, trapTotal, liveUptime]);
 
   const toggleSort = (col: 'time' | 'source') => {
     if (sortCol === col) {
@@ -842,23 +860,40 @@ export const TrapsWorkspace: React.FC = () => {
           onSubmit={(e) => void handleSendTrap(e)}
           className="w-full lg:w-[440px] shrink-0 flex flex-col border-b lg:border-b-0 lg:border-r border-[var(--tui-border-default)] bg-[var(--tui-bg-surface)] lg:overflow-y-auto p-4 space-y-3.5"
         >
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h2 className="text-xs font-semibold text-[var(--tui-ink-primary)]">Send Trap / Inform</h2>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedTrapKey('');
-                setCatalogFilter('');
-                setTrapOid('1.3.6.1.6.3.1.1.5.3');
-                const fresh = DEFAULT_VARBINDS();
-                autoSigRef.current = varbindSignature(fresh);
-                setVarbinds(fresh);
-              }}
-              className="text-[11px] text-[var(--tui-ink-muted)] hover:text-[var(--tui-ink-primary)] inline-flex items-center gap-1 cursor-pointer"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>Reset</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const localPort = trapStatus?.port || 1162;
+                  const localComm = trapStatus?.community || 'public';
+                  setTargetIp('127.0.0.1');
+                  setTargetPort(localPort);
+                  setTargetComm(localComm);
+                  notify(`Targeted local receiver (127.0.0.1:${localPort}).`, 'info');
+                }}
+                className="h-6 px-2 rounded border border-[var(--tui-border-control)] bg-[var(--tui-bg-subtle)] hover:bg-[var(--tui-bg-hover)] text-[11px] font-medium text-[var(--tui-ink-secondary)] hover:text-[var(--tui-ink-primary)] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Radio className="w-3 h-3 text-[var(--tui-brand)]" />
+                <span>Local Receiver</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedTrapKey('');
+                  setCatalogFilter('');
+                  setTrapOid('1.3.6.1.6.3.1.1.5.3');
+                  const fresh = DEFAULT_VARBINDS();
+                  autoSigRef.current = varbindSignature(fresh);
+                  setVarbinds(fresh);
+                }}
+                className="text-[11px] text-[var(--tui-ink-muted)] hover:text-[var(--tui-ink-primary)] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset</span>
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-12 gap-2">
@@ -933,28 +968,7 @@ export const TrapsWorkspace: React.FC = () => {
                 </button>
               )}
             </div>
-            <select
-              id="next-trap-catalog"
-              value={selectedTrapKey}
-              onChange={(e) => {
-                const match = trapCatalog.find((t) => t.full_name === e.target.value);
-                if (match) applyCatalogTrap(match);
-                else setSelectedTrapKey('');
-              }}
-              className="w-full h-8 px-2.5 rounded-md font-mono text-xs bg-[var(--tui-bg-canvas)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] focus-visible:border-[var(--tui-brand)]"
-            >
-              <option value="">
-                {catalogFilter.trim()
-                  ? `Select from ${filteredCatalog.length} matching template(s)...`
-                  : 'Custom notification OID...'}
-              </option>
-              {filteredCatalog.map((t) => (
-                <option key={t.full_name} value={t.full_name}>
-                  {t.full_name} ({t.oid})
-                </option>
-              ))}
-            </select>
-            {catalogFilter.trim().length > 0 && (
+            {catalogFilter.trim().length > 0 ? (
               <div className="rounded-md border border-[var(--tui-border-default)] bg-[var(--tui-bg-subtle)] max-h-36 overflow-y-auto divide-y divide-[var(--tui-border-subtle)]">
                 {filteredCatalog.length === 0 ? (
                   <div className="px-2.5 py-2 text-[11px] text-[var(--tui-ink-muted)]">
@@ -965,7 +979,10 @@ export const TrapsWorkspace: React.FC = () => {
                     <button
                       key={t.full_name}
                       type="button"
-                      onClick={() => applyCatalogTrap(t)}
+                      onClick={() => {
+                        applyCatalogTrap(t);
+                        setCatalogFilter('');
+                      }}
                       className={`w-full px-2.5 py-1.5 text-left flex items-center justify-between gap-2 hover:bg-[var(--tui-bg-hover)] cursor-pointer ${
                         selectedTrapKey === t.full_name ? 'bg-[var(--tui-brand-soft)]' : ''
                       }`}
@@ -980,6 +997,24 @@ export const TrapsWorkspace: React.FC = () => {
                   ))
                 )}
               </div>
+            ) : (
+              <select
+                id="next-trap-catalog"
+                value={selectedTrapKey}
+                onChange={(e) => {
+                  const match = trapCatalog.find((t) => t.full_name === e.target.value);
+                  if (match) applyCatalogTrap(match);
+                  else setSelectedTrapKey('');
+                }}
+                className="w-full h-8 px-2.5 rounded-md font-mono text-xs bg-[var(--tui-bg-canvas)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] focus-visible:border-[var(--tui-brand)]"
+              >
+                <option value="">Custom notification OID...</option>
+                {trapCatalog.map((t) => (
+                  <option key={t.full_name} value={t.full_name}>
+                    {t.full_name} ({t.oid})
+                  </option>
+                ))}
+              </select>
             )}
           </div>
 
@@ -1326,76 +1361,110 @@ export const TrapsWorkspace: React.FC = () => {
               />
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
+                <table className="w-full table-fixed text-left border-collapse">
                   <thead className="sticky top-0 bg-[var(--tui-bg-subtle)] border-b border-[var(--tui-border-default)] text-[11px] font-semibold text-[var(--tui-ink-muted)]">
                     <tr>
                       <th
                         scope="col"
                         aria-sort={sortCol === 'time' ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}
-                        className="py-2.5 px-3.5 whitespace-nowrap"
+                        className="w-[88px] py-2.5 px-2.5 whitespace-nowrap"
                       >
                         <button
                           type="button"
                           onClick={() => toggleSort('time')}
-                          className="inline-flex items-center gap-1 hover:text-[var(--tui-ink-primary)] cursor-pointer"
+                          className={`inline-flex items-center gap-1 hover:text-[var(--tui-ink-primary)] cursor-pointer ${
+                            sortCol === 'time' ? 'text-[var(--tui-ink-primary)]' : ''
+                          }`}
                         >
                           <span>Time</span>
-                          <ArrowUpDown className="w-3 h-3" />
+                          {sortCol === 'time' ? (
+                            sortDir === 'asc' ? (
+                              <ArrowUp className="w-3 h-3 text-[var(--tui-brand)]" />
+                            ) : (
+                              <ArrowDown className="w-3 h-3 text-[var(--tui-brand)]" />
+                            )
+                          ) : (
+                            <ArrowUpDown className="w-3 h-3 opacity-50" />
+                          )}
                         </button>
                       </th>
                       <th
                         scope="col"
                         aria-sort={sortCol === 'source' ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}
-                        className="py-2.5 px-3.5 whitespace-nowrap"
+                        className="w-[130px] py-2.5 px-2.5 whitespace-nowrap"
                       >
                         <button
                           type="button"
                           onClick={() => toggleSort('source')}
-                          className="inline-flex items-center gap-1 hover:text-[var(--tui-ink-primary)] cursor-pointer"
+                          className={`inline-flex items-center gap-1 hover:text-[var(--tui-ink-primary)] cursor-pointer ${
+                            sortCol === 'source' ? 'text-[var(--tui-ink-primary)]' : ''
+                          }`}
                         >
                           <span>Source</span>
-                          <ArrowUpDown className="w-3 h-3" />
+                          {sortCol === 'source' ? (
+                            sortDir === 'asc' ? (
+                              <ArrowUp className="w-3 h-3 text-[var(--tui-brand)]" />
+                            ) : (
+                              <ArrowDown className="w-3 h-3 text-[var(--tui-brand)]" />
+                            )
+                          ) : (
+                            <ArrowUpDown className="w-3 h-3 opacity-50" />
+                          )}
                         </button>
                       </th>
-                      <th scope="col" className="py-2.5 px-3.5 whitespace-nowrap">
-                        Notification
+                      <th scope="col" className="w-[155px] py-2.5 px-2.5 whitespace-nowrap">
+                        Trap
                       </th>
-                      <th scope="col" className="py-2.5 px-3.5">
+                      <th scope="col" className="py-2.5 px-2.5">
                         VarBinds
                       </th>
-                      <th scope="col" className="py-2.5 px-3.5 text-right whitespace-nowrap">
+                      <th scope="col" className="w-[106px] py-2.5 px-2.5 text-right whitespace-nowrap">
                         Actions
                       </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--tui-border-subtle)] bg-[var(--tui-bg-surface)] font-mono text-xs tabular-nums">
-                    {filteredTraps.map((trap, idx) => (
+                    {filteredTraps.map((trap, idx) => {
+                      const sourceText =
+                        trap.source || `${trap.source_ip || '127.0.0.1'}:${trap.source_port || ''}`;
+                      const trapLabel =
+                        trap.trap_type || trap.trap_name || trap.trap_oid || 'SNMP Trap';
+                      const varbindsPreview =
+                        (trap.varbinds || [])
+                          .slice(0, 2)
+                          .map((vb) => `${vb.name || vb.oid}=${vb.display_value ?? vb.value}`)
+                          .join(' · ') || '—';
+                      return (
                       <tr
                         key={trap.id ?? `trap-${idx}-${trap.timestamp}`}
                         className="hover:bg-[var(--tui-bg-hover)] transition-colors"
                       >
-                        <td className="py-2.5 px-3.5 text-[var(--tui-ink-muted)] whitespace-nowrap">
+                        <td className="py-2.5 px-2.5 text-[var(--tui-ink-muted)] whitespace-nowrap truncate">
                           {formatRelativeTime(trap.timestamp)}
                         </td>
-                        <td className="py-2.5 px-3.5 text-[var(--tui-ink-secondary)] whitespace-nowrap">
-                          {trap.source || `${trap.source_ip || '127.0.0.1'}:${trap.source_port || ''}`}
+                        <td
+                          title={sourceText}
+                          className="py-2.5 px-2.5 text-[var(--tui-ink-secondary)] whitespace-nowrap truncate"
+                        >
+                          {sourceText}
                         </td>
-                        <td className="py-2.5 px-3.5 whitespace-nowrap">
+                        <td className="py-2.5 px-2.5 whitespace-nowrap">
                           <button
                             type="button"
                             onClick={() => openInspector(trap)}
-                            className="font-semibold text-[var(--tui-brand-ink)] hover:underline cursor-pointer"
+                            title={trapLabel}
+                            className="max-w-full truncate block font-semibold text-[var(--tui-brand-ink)] hover:underline cursor-pointer text-left"
                           >
-                            {trap.trap_type || trap.trap_name || trap.trap_oid || 'SNMP Trap'}
+                            {trapLabel}
                           </button>
                         </td>
-                        <td className="py-2.5 px-3.5 text-[var(--tui-ink-secondary)] max-w-md truncate">
-                          {(trap.varbinds || [])
-                            .slice(0, 2)
-                            .map((vb) => `${vb.name || vb.oid}=${vb.display_value ?? vb.value}`)
-                            .join(' · ') || '—'}
+                        <td
+                          title={varbindsPreview}
+                          className="py-2.5 px-2.5 text-[var(--tui-ink-secondary)] truncate"
+                        >
+                          {varbindsPreview}
                         </td>
-                        <td className="py-2.5 px-3.5 text-right whitespace-nowrap">
+                        <td className="py-2.5 px-2.5 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
@@ -1429,7 +1498,8 @@ export const TrapsWorkspace: React.FC = () => {
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
