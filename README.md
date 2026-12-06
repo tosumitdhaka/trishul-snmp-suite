@@ -46,7 +46,7 @@ curl -LfsS -o install-trishul-snmp-suite.sh \
 ```
 
 If you want to pin the installer to a specific release, replace `main` in the
-URL with a release tag such as `v2.5.0`.
+URL with a release tag such as `v2.5.1`.
 
 From a local checkout, start the published image with:
 
@@ -97,7 +97,7 @@ Examples:
 If you need the pinned merged runtime from the old line:
 
 This section is intentional compatibility guidance for coexistence or rollback,
-not the normal `2.5.0` runtime path.
+not the normal `2.5.1` runtime path.
 
 ```bash
 ./install-trishul-snmp-suite-v1.4.1.sh up
@@ -123,7 +123,7 @@ It also accepts the same `--platform` and `--image` overrides.
 
 ## Runtime Model
 
-The current `2.5.0` path is built around:
+The current `2.5.1` path is built around:
 
 - `backend/app` as the live FastAPI runtime
 - `frontend/` (React 19, Vite, TypeScript, Tailwind CSS v4) built into `frontend/dist`

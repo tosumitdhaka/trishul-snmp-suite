@@ -1,6 +1,6 @@
 # Installation Guide
 
-This guide covers the supported `2.5.0` installation paths for Trishul SNMP
+This guide covers the supported `2.5.1` installation paths for Trishul SNMP
 Suite.
 
 ## What Gets Installed
@@ -101,7 +101,7 @@ docker compose logs -f app
 docker compose down
 ```
 
-For `2.5.0` release validation, prefer the installer over Compose.
+For `2.5.1` release validation, prefer the installer over Compose.
 
 ## Logs
 
@@ -204,7 +204,7 @@ If you need the pinned merged runtime from the `1.4.1` line, use the legacy
 installer:
 
 This section is intentional compatibility guidance. It is not the recommended
-`2.5.0` runtime path.
+`2.5.1` runtime path.
 
 ```bash
 ./install-trishul-snmp-suite-v1.4.1.sh up
@@ -215,7 +215,7 @@ That installer intentionally keeps the old runtime names:
 - container: `trishul-snmp`
 - volume: `trishul-snmp-data`
 
-Its default ports are shifted so it can run alongside the `2.5.0` installer on
+Its default ports are shifted so it can run alongside the `2.5.1` installer on
 the same host:
 
 - app UI: `http://localhost:8081`
@@ -283,16 +283,16 @@ Restore stops the running container first.
 If you are upgrading from an older `1.x` split or early merged runtime:
 
 1. Take a full backup of your existing Docker volume (`trishul-snmp-data`) before
-   starting `2.5.0`.
+   starting `2.5.1`.
 2. Keep the legacy container and volume intact if you need side-by-side rollback
    via `./install-trishul-snmp-suite-v1.4.1.sh up-cached`.
-3. Install and start `2.5.0` with `./install-trishul-snmp-suite.sh up`, which
+3. Install and start `2.5.1` with `./install-trishul-snmp-suite.sh up`, which
    uses the dedicated `trishul-snmp-suite-data` volume.
 4. Re-upload any custom vendor MIB files through `MIB Manager` so they are
    compiled into versioned `trishul-smi` bundles and recorded in SQLite, and
    re-apply any custom simulator OID overrides in `Simulator`.
 
-The installer can preserve or copy old Docker volumes forward, but the `2.5.0`
+The installer can preserve or copy old Docker volumes forward, but the `2.5.1`
 runtime keeps the SQLite-plus-bundles model introduced in `2.0.0` and does not
 automatically convert every old file-based workflow into current SQLite state
 and compiled bundle artifacts. See [Changelog](changelog.md) for version-by-version

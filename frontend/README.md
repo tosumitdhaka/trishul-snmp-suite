@@ -1,6 +1,6 @@
 # Trishul SNMP Suite — Workbench (`frontend`)
 
-React 19 + TypeScript + Tailwind CSS v4 operator workbench for Trishul SNMP Suite `2.5.0`, built with `trishul-ui` design tokens and Radix UI accessible dialog primitives.
+React 19 + TypeScript + Tailwind CSS v4 operator workbench for Trishul SNMP Suite `2.5.1`, built with `trishul-ui` design tokens and Radix UI accessible dialog primitives.
 
 ## Prerequisites & Local Development
 

@@ -57,7 +57,7 @@ export const AuthGate: React.FC = () => {
             </div>
             <div>
               <dt className="text-[var(--tui-ink-muted)]">Release</dt>
-              <dd className="mt-1 font-mono text-[var(--tui-ink-primary)]">v{meta?.version || '2.5.0'}</dd>
+              <dd className="mt-1 font-mono text-[var(--tui-ink-primary)]">v{meta?.version || '2.5.1'}</dd>
             </div>
           </dl>
         </div>
@@ -106,6 +106,7 @@ export const AuthGate: React.FC = () => {
               <input
                 id="next-login-user"
                 type="text"
+                autoFocus
                 autoComplete="username"
                 required
                 value={username}

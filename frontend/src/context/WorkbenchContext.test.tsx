@@ -3,7 +3,7 @@ import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkbenchProvider, useWorkbench } from './WorkbenchContext';
 import { telemetryStore } from './telemetryStore';
-import { setStoredSession } from '../lib/api';
+import { configureApiBases, resetApiBases, setStoredSession } from '../lib/api';
 
 describe('WorkbenchContext confirm() & telemetry isolation', () => {
   beforeEach(() => {
@@ -14,7 +14,7 @@ describe('WorkbenchContext confirm() & telemetry isolation', () => {
       new Response(
         JSON.stringify({
           name: 'Trishul SNMP Suite',
-          version: '2.5.0',
+          version: '2.5.1',
           author: 'Test',
           description: 'Test suite',
         }),
@@ -25,6 +25,7 @@ describe('WorkbenchContext confirm() & telemetry isolation', () => {
 
   afterEach(() => {
     cleanup();
+    resetApiBases();
     vi.restoreAllMocks();
   });
 
@@ -275,5 +276,65 @@ describe('WorkbenchContext confirm() & telemetry isolation', () => {
     });
 
     expect(telemetryStore.getSnapshot().simulatorStatus).toBeNull();
+  });
+
+  it('derives the WebSocket URL from configureApiBases({ core })', async () => {
+    configureApiBases({ core: '/api/apps/core' });
+    setStoredSession('custom-core-token', 'admin');
+
+    class MockWebSocket {
+      static CONNECTING = 0;
+      static OPEN = 1;
+      static CLOSING = 2;
+      static CLOSED = 3;
+      static instances: MockWebSocket[] = [];
+      readyState = MockWebSocket.CONNECTING;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onclose: ((ev: { code: number }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      url: string;
+      constructor(url: string) {
+        this.url = url;
+        MockWebSocket.instances.push(this);
+      }
+      send = vi.fn();
+      close = vi.fn();
+    }
+
+    const origWs = globalThis.WebSocket;
+    vi.stubGlobal('WebSocket', MockWebSocket as unknown as typeof WebSocket);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/settings/check')) {
+        return new Response(JSON.stringify({ status: 'authenticated', user: 'admin' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    try {
+      render(
+        <WorkbenchProvider>
+          <div>Custom Core Base WS Harness</div>
+        </WorkbenchProvider>
+      );
+
+      await waitFor(() => {
+        expect(MockWebSocket.instances.length).toBe(1);
+      });
+
+      const expectedProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      expect(MockWebSocket.instances[0].url).toBe(
+        `${expectedProto}//${window.location.host}/api/apps/core/ws?token=custom-core-token`
+      );
+    } finally {
+      vi.stubGlobal('WebSocket', origWs);
+    }
   });
 });

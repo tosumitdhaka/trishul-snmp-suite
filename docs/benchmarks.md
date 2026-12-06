@@ -107,6 +107,15 @@ Suite-side overhead completely masked upstream `trishul-snmp 0.7.2` wire speed u
 4. **SQLite WAL mode & throttled session touches (`DB-01`)**: Enabled `PRAGMA journal_mode=WAL`, `PRAGMA busy_timeout=5000`, `PRAGMA synchronous=NORMAL`, and `PRAGMA foreign_keys=ON`, combined with throttled session activity writes so high-rate SNMP and trap workloads no longer stall on SQLite write locks.
 5. **Lazy imports & lazy bundle loading (`RT-04`)**: Combined `trishul-smi 0.6.0` / `trishul-snmp 0.7.2` lazy top-level imports with `load_bundle(path, lazy=True)` at lifespan startup and bundle activation, reducing FastAPI startup (`import app.main`) by `90.7 ms` (`678.525 ms → 587.799 ms`), peak RSS by `7.11 MB` (`84.27 MB → 77.16 MB`), and bundle load time by **2.91×** (`2.937 ms → 1.011 ms`).
 
+## `v2.5.0` Loopback Verification (`InProcessMibProvider`)
+
+A follow-up loopback verification on `v2.5.0` (`release/v2.5.0-modularization`) confirmed that wiring `trishul-snmp-lab`'s `RuntimeService` directly to `InProcessMibProvider` eliminated remaining per-call bundle-lookup overhead on the same `67`-object localhost agent (`n = 20` measured iterations after `3` warmups):
+
+| Operation (`67`-object localhost agent, `n = 20`, `3` warmups) | `v2.4.0` Baseline | `v2.5.0` (`InProcessMibProvider`) | Speedup (`v2.4.0 → v2.5.0`) |
+|---|---:|---:|---:|
+| `RuntimeService.manager_get` | `0.772 ms` (`1,295.3 req/s`, p95 `0.921 ms`) | **`0.294 ms`** (**`3,405.1 req/s`**, p95 `0.359 ms`) | **2.63×** |
+| `RuntimeService.manager_walk` | `2.284 ms` (`437.8 walks/s`, p95 `2.363 ms`) | **`1.988 ms`** (**`503.1 walks/s`**, p95 `2.063 ms`) | **1.15×** |
+
 ## Future Optimization Reference / Backlog
 
 The following optimizations are tracked for post-`v2.4.0` releases:
@@ -119,5 +128,6 @@ The following optimizations are tracked for post-`v2.4.0` releases:
 
 - [Documentation Home](index.md)
 - [Architecture Overview](architecture_overview.md)
+- [v2.5.0 UI/UX Polish Audit & v2.5.1 Plan](reviews/v2.5.0-ui-polish-audit-and-plan.md)
 - [v2.4.0 Hardening & Remediation Plan](reviews/v2.4.0-remediation-plan.md)
 - [v2.3.0 Comprehensive Audit](reviews/v2.3.0-comprehensive-audit.md)
