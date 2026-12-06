@@ -437,14 +437,15 @@ def get_trap_event_snapshot(item: dict[str, Any], *, state: StateStore, history_
 
 
 def clear_events(*, history_service, runtime_service=None) -> dict[str, str]:
-    from sqlalchemy import delete, text
+    from sqlalchemy import delete
+    from app.db.search import get_search_adapter
     from app.models import NotificationEvent
     with history_service.session_factory() as session:
         session.execute(delete(NotificationEvent).where(NotificationEvent.direction == "received"))
         # The FTS mirror (notification_event_search) is not cascaded by the
         # DELETE above; purge the received rows so search never matches
         # orphaned ids and the mirror cannot grow unboundedly (RCV-04).
-        session.execute(text("DELETE FROM notification_event_search WHERE direction = 'received'"))
+        get_search_adapter(session).delete_by_direction(session, "received")
         session.commit()
     if runtime_service is not None:
         clear_recent = getattr(runtime_service, "clear_recent_events", None)
@@ -459,7 +460,7 @@ def delete_event(*, history_service, event_id: int, runtime_service=None) -> dic
     Only ``received`` events are deletable through this path; sent/decoded
     history stays untouched.
     """
-    from sqlalchemy import text
+    from app.db.search import get_search_adapter
     from app.models import NotificationEvent
 
     event_id = int(event_id)
@@ -468,10 +469,7 @@ def delete_event(*, history_service, event_id: int, runtime_service=None) -> dic
         if row is None or row.direction != "received":
             raise TrapsError(f"Notification event {event_id} is not a received trap.")
         session.delete(row)
-        session.execute(
-            text("DELETE FROM notification_event_search WHERE event_id = :event_id"),
-            {"event_id": str(event_id)},
-        )
+        get_search_adapter(session).delete_by_event_id(session, event_id)
         session.commit()
     if runtime_service is not None:
         remove_recent = getattr(runtime_service, "remove_recent_event", None)
