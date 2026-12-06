@@ -88,6 +88,9 @@ def test_lifespan_attaches_app_container_and_get_container_resolves(isolated_db)
             "same_as_app_state": container is app.state.container,
         }
 
+    # Ensure the dynamically registered test route precedes any SPA catch-all route.
+    app.router.routes.insert(0, app.router.routes.pop())
+
     with TestClient(app) as client:
         assert isinstance(app.state.container, AppContainer)
         assert isinstance(app.state.container.event_bus, InProcessEventBus)
