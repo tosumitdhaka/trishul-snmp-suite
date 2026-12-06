@@ -18,8 +18,6 @@ from app.services.app_settings import AppSettingsService
 
 _AUTH_USERNAME_KEY = "auth.username"
 _AUTH_PASSWORD_HASH_KEY = "auth.password_hash"
-_SQLITE_CREDENTIAL_STORE = "sqlite:app_settings"
-_SQLITE_SESSION_STORE = "sqlite:auth_sessions"
 
 _SCRYPT_PREFIX = "scrypt"
 _SCRYPT_N = 16384
@@ -191,6 +189,7 @@ class SessionService:
             active_session_count = int(
                 session.scalar(select(func.count()).select_from(AuthSession)) or 0
             )
+            dialect = session.bind.dialect.name if session.bind is not None else "sqlite"
             return {
                 "status": "authenticated",
                 "user": username,
@@ -199,8 +198,8 @@ class SessionService:
                 "remaining_seconds": remaining_seconds,
                 "active_session_count": active_session_count,
                 "configured_username": stored["username"],
-                "credential_store": _SQLITE_CREDENTIAL_STORE,
-                "session_store": _SQLITE_SESSION_STORE,
+                "credential_store": f"{dialect}:app_settings",
+                "session_store": f"{dialect}:auth_sessions",
             }
 
     def update_credentials(
