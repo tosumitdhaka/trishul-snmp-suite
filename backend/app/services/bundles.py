@@ -22,6 +22,7 @@ from sqlalchemy.orm import selectinload
 from app.core.config import Settings, get_settings
 from app.db.session import create_session_factory
 from app.models import AppSetting, BundleModule, BundleSet, CompileRun
+from app.services.app_settings import AppSettingsService
 
 SUPPORTED_MIB_SUFFIXES = (".txt", ".mib", ".my")
 _MIB_DEFINITIONS_RE = re.compile(r"^\s*([A-Za-z0-9-]+)\s+DEFINITIONS\s*::=\s*BEGIN", re.MULTILINE)
@@ -116,6 +117,7 @@ class BundleCompileRequest:
     activate: bool = False
     online: bool = False
     remote_sources: list[str] | None = None
+    permissive: bool | None = None
 
 
 class BundleService:
@@ -222,6 +224,11 @@ class BundleService:
             for module_name in mib_names
             if str(module_name or "").strip()
         }
+        permissive = (
+            bool(request.permissive)
+            if request.permissive is not None
+            else AppSettingsService(self.settings).get_bool("mib_permissive_mode")
+        )
 
         # MGR-06: one compile at a time process-wide (see _COMPILE_LOCK). The
         # lock spans the DB writes too, so a fresh "running" run row is always
@@ -252,6 +259,7 @@ class BundleService:
                     "output_dir": str(bundle_dir),
                     "online": request.online,
                     "remote_sources": request.remote_sources or [],
+                    "permissive": permissive,
                 }
                 compile_run.command_json = dict(compile_meta)
                 compile_run.bundle_key = bundle_key
@@ -288,6 +296,7 @@ class BundleService:
                     emit_manifest=True,
                     emit_oid_index=True,
                     reproducible=True,
+                    permissive=permissive,
                     **({} if not normalized_sources else {"sources": normalized_sources}),
                 )
                 compiler = MibCompiler(config)
@@ -319,6 +328,19 @@ class BundleService:
 
                 failed = [r for r in results if r.status == "failed"]
                 missing = [r for r in results if r.status == "missing"]
+                compile_warnings = {
+                    str(r.name): list(r.warnings)
+                    for r in results
+                    if getattr(r, "warnings", None)
+                }
+                if compile_warnings:
+                    compile_meta["warnings"] = compile_warnings
+                    logger.warning(
+                        "Bundle compile %s completed with %d warning(s) across %d module(s)",
+                        bundle_key,
+                        sum(len(w) for w in compile_warnings.values()),
+                        len(compile_warnings),
+                    )
                 compile_meta["result_rows"] = self._compile_result_rows(
                     results, source_dirs, source_index=source_index
                 )
@@ -430,6 +452,7 @@ class BundleService:
                         "compile_run": self._compile_run_summary(compile_run),
                         "bundle": self._bundle_summary(bundle_set),
                         "remote_modules": remote_modules,
+                        "warnings": compile_warnings,
                     }
                     bundle_set_id = bundle_set.id
             except Exception as exc:
