@@ -2,10 +2,20 @@ name: Build and Push Images to GHCR
 
 on:
   push:
-    branches: [ "main" ]
+    branches:
+      - main
+
+permissions:
+  contents: read
 
 jobs:
+  test:
+    name: Run CI checks
+    uses: ./.github/workflows/ci.yml
+
   build-and-push:
+    name: Build and push image
+    needs: [test]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -13,10 +23,17 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Load .env into environment
+      - name: Extract APP_VERSION from .env.example
         run: |
-          grep -vE '^\s*#' .env | grep -vE '^\s*$' >> "$GITHUB_ENV"
+          APP_VERSION="$(grep -E '^APP_VERSION=' .env.example | tail -n1 | cut -d= -f2- | tr -d '[:space:]')"
+          if [ -z "$APP_VERSION" ]; then
+            echo "Error: APP_VERSION not found in .env.example" >&2
+            exit 1
+          fi
+          echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_ENV"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
