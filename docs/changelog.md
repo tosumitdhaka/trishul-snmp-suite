@@ -4,13 +4,34 @@ All notable changes to Trishul SNMP Suite will be documented in this file.
 
 This file intentionally retains historical `1.x` release entries. Those
 sections are release history, not the operator source of truth for the shipped
-`2.5.0` UI or runtime behavior.
+`2.5.1` UI or runtime behavior.
 
-The current stable release line is `2.5.0`. The entries below `2.5.0` are
+The current stable release line is `2.5.1`. The entries below `2.5.1` are
 historical releases retained for release history.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+---
+
+## [2.5.1] - 2026-12-06
+
+UI/UX polish, transport/build hygiene, and backend dialect-reporting patch release closing all 14 findings from the `v2.5.0` live screenshot and code audit (`docs/reviews/v2.5.0-ui-polish-audit-and-plan.md`).
+
+### Fixed
+- **WebSocket Base URL Routing (`WS-01`)**: Derived the live WebSocket URL from `CORE_API_BASE` (`http://` → `ws://`, `https://` → `wss://`, preserving custom path prefixes) instead of hardcoding `/api/ws` relative to `window.location`, enabling live telemetry and trap updates in both same-origin and split-origin deployments.
+- **Vite Empty Chunk Warning (`BUILD-01`)**: Cleaned up `manualChunks` in `frontend/vite.config.ts` so production `vite build` completes with zero Rollup empty-chunk warnings while preserving vendor and workspace code splitting.
+- **Dynamic Backend Dialect Metadata (`BE-01`)**: Replaced hardcoded `"sqlite:..."` credential/session store labels in `SessionService.get_status()` (`backend/app/services/session.py`) with dynamic SQLAlchemy dialect detection (`sqlite:*` on SQLite, `postgresql:*` on PostgreSQL).
+- **Received Traps Layout & Live Uptime (`UX-01`, `UX-02`)**: Fixed horizontal clipping of the `Actions` column in Received Traps at desktop viewports (`1280px` and `1440px`), fixed frozen `0s` receiver uptime so running uptime ticks smoothly, and added a one-click `Local Receiver` preset button in the Trap Sender form.
+- **Walk History Duration (`UX-04`)**: Bound the Walk History duration column to measured `duration_ms` instead of configured `timeout_ms`.
+
+### Changed
+- **Shell, Overview & Settings Polish (`UI-01`, `UI-02`, `UI-03`)**: Normalized `StatusLabel` casing across all workspaces, reconciled Overview MIB counters (`MIB Uploads` vs. `MIBs Loaded`) and `EmptyPane` presentation, fixed the truncated Settings subtitle, aligned card typography, added accessible `role="switch"` toggles, and replaced internal `"Shared Session & Backend Contract"` copy with operator-facing `Workbench Runtime` labels.
+- **Simulator, Walker, MIB Browser & MIB Manager Ergonomics (`UX-03`, `UX-05`, `UX-06`, `UX-07`)**: Kept the Simulator activity log toolbar on a single row at desktop widths with a `Save & Restart` shortcut, added explicit active sort arrows (`▲`/`▼`) and row quick-copy buttons in `Walk & Parse`, aligned MIB Browser badges with `StatusLabel` plus a direct `Open in Simulator` handoff, and deduplicated `bundled · bundled` labels with a search clear (`×`) button in `MIB Manager`.
+- **Audit & Benchmark Docs (`DOC-01`, `DOC-02`)**: Added `docs/reviews/v2.5.0-ui-polish-audit-and-plan.md` and appended the `v2.5.0` `InProcessMibProvider` loopback verification results to `docs/benchmarks.md`.
+
+### Migration
+- Pull or rebuild `2.5.1` and restart the suite. Fully backward compatible with `v2.5.0` databases, `/api/*` routes, MIB bundles, and `./install-trishul-snmp-suite.sh`.
 
 ---
 
@@ -622,6 +643,7 @@ Closes the full 151-finding end-to-end review (backend-to-frontend, code-to-UI/U
 
 ---
 
+[2.5.1]: https://github.com/tosumitdhaka/trishul-snmp-suite/compare/v2.5.0...v2.5.1
 [2.5.0]: https://github.com/tosumitdhaka/trishul-snmp-suite/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/tosumitdhaka/trishul-snmp-suite/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/tosumitdhaka/trishul-snmp-suite/compare/v2.2.4...v2.3.0
