@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "trishul-snmp-lab"
+version = "0.1.0"
+description = "Mountable SNMP Lab module (simulator, walker, traps) for trishul-snmp-suite."
+requires-python = ">=3.11"
+dependencies = [
+    "trishul-snmp==0.7.2",
+    "fastapi>=0.115,<1.0",
+    "SQLAlchemy>=2.0,<2.1",
+    "pydantic>=2.0,<3.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["trishul_snmp_lab*"]
