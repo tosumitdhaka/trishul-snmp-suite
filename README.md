@@ -10,6 +10,8 @@ Trishul SNMP Suite is a bundle-first SNMP lab and operations shell built on a
 React 19 + TypeScript + Tailwind CSS v4 workbench (`frontend/`) and a FastAPI +
 SQLite + pure-Python `trishul-smi` / `trishul-snmp` backend (`backend/app`).
 
+> **Need custom integration, MIB/telemetry workflows, or production deployment support?** I offer fixed-scope engineering sprints and 48-hour fixes: [trishul-dev.com/hire](https://www.trishul-dev.com/hire)
+
 > **v2.4.0 Performance Highlights** — Upgrading to `trishul-smi 0.6.0` + `trishul-snmp 0.7.2` and eliminating suite-side runtime overhead (cached lazy `MibBundle`, `SnmpClientPool`, debounced stats broadcasts, SQLite WAL) delivered a **7–9× end-to-end SNMP runtime speedup**, **~19–20× faster cold library imports**, and opt-in **Permissive MIB Validation** (`mib_permissive_mode`, fixing Issue #44). See full methodology and results in [docs/benchmarks.md](docs/benchmarks.md).
 >
 > | Benchmark | Before (`v2.3.0`) | After (`v2.4.0`) | Speedup |
@@ -220,6 +222,16 @@ Useful starting points:
 - [docs/github_workflow.md](docs/github_workflow.md)
 - [docs/issue_tracker.md](docs/issue_tracker.md)
 - [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md)
+
+## Commercial Support & Custom Work
+
+Available for fixed-scope engineering sprints, architecture reviews, and 48-hour fixes built on Trishul SNMP Suite:
+
+- **Vendor MIB onboarding & schema workflows**: strict or permissive SMIv2 compilation, custom bundle versioning/diffing, and MIB Browser integration via `trishul-mib-manager`.
+- **SNMP simulation, walking & trap pipelines**: bespoke UDP agent responders, high-throughput walk/parse tooling, and trap/inform reception, replay, or BER decoding workflows via `trishul-snmp-lab`.
+- **Production deployment & portal embedding**: PostgreSQL + SSO/RBAC integration (`UserPrincipal`, `MibProvider`, `EventBus`), hardened Docker rollouts, and custom FCAPS UI embedding.
+
+Book a sprint or request support at [trishul-dev.com/hire](https://www.trishul-dev.com/hire) or email [sumitdhaka@trishul-dev.com](mailto:sumitdhaka@trishul-dev.com).
 
 ## License
 
