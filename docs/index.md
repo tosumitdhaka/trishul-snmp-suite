@@ -16,6 +16,7 @@ The shipped operator surface is the React 19 / TypeScript workbench in `frontend
 
 - [Architecture Overview](architecture_overview.md)
 - [API Reference](api_reference.md)
+- [Benchmarks](benchmarks.md)
 - [Troubleshooting](troubleshooting.md)
 
 `Changelog` intentionally contains historical `1.x` references. It is still a
@@ -84,4 +85,3 @@ kept in the live docs tree.
 5. Use `Simulator` and `Walk & Parse` for local responder validation.
 6. Use `Traps` for listener and trap-send testing.
 7. Use `Overview` and `Settings` for health, stats, and metadata.
-
