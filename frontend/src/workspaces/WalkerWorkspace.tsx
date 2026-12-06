@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowLeftRight,
+  ArrowUp,
   ArrowUpDown,
   ClipboardList,
   Copy,
@@ -72,7 +74,11 @@ function loadWalkDraft(): WalkDraft {
   }
 }
 
-function loadWalkHistory(): WalkHistoryEntry[] {
+interface LocalWalkHistoryEntry extends WalkHistoryEntry {
+  duration_ms?: number;
+}
+
+function loadWalkHistory(): LocalWalkHistoryEntry[] {
   try {
     const raw = localStorage.getItem(WALK_HISTORY_KEY);
     if (!raw) return [];
@@ -140,7 +146,7 @@ export const WalkerWorkspace: React.FC = () => {
   const [sortCol, setSortCol] = useState<'oid' | 'type' | 'value'>('oid');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
 
-  const [history, setHistory] = useState<WalkHistoryEntry[]>(() => loadWalkHistory());
+  const [history, setHistory] = useState<LocalWalkHistoryEntry[]>(() => loadWalkHistory());
   const [pickerOpen, setPickerOpen] = useState(false);
 
   // Persist draft automatically (including timeoutMs & retries)
@@ -207,7 +213,7 @@ export const WalkerWorkspace: React.FC = () => {
   }, [oid, oidInputFocused]);
 
   const persistHistory = useCallback(
-    (updater: WalkHistoryEntry[] | ((prev: WalkHistoryEntry[]) => WalkHistoryEntry[])) => {
+    (updater: LocalWalkHistoryEntry[] | ((prev: LocalWalkHistoryEntry[]) => LocalWalkHistoryEntry[])) => {
       setHistory((prev) => {
         const next = typeof updater === 'function' ? updater(prev) : updater;
         try {
@@ -260,7 +266,21 @@ export const WalkerWorkspace: React.FC = () => {
     }
   };
 
-  const runWalk = async (override?: Partial<WalkHistoryEntry>) => {
+  const loadHistoryIntoForm = (item: LocalWalkHistoryEntry) => {
+    setTarget(item.target);
+    setPort(item.port);
+    setPortEdited(true);
+    setCommunity(item.community);
+    setOid(item.oid);
+    setResolvedPreview(null);
+    setParse(item.parse);
+    setUseMibs(item.use_mibs);
+    setJsonFormat(item.json_format);
+    setTimeoutMs(clampTimeoutMs(item.timeout_ms ?? 2000));
+    setRetries(clampRetries(item.retries ?? 1));
+  };
+
+  const runWalk = async (override?: Partial<LocalWalkHistoryEntry>) => {
     const reqTarget = (override?.target ?? target).trim();
     const reqPort = override?.port ?? port;
     const reqComm = (override?.community ?? community).trim() || 'public';
@@ -281,6 +301,7 @@ export const WalkerWorkspace: React.FC = () => {
     abortRef.current = controller;
 
     setRunning(true);
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
     try {
       const res = await api.executeWalk(
         {
@@ -296,13 +317,21 @@ export const WalkerWorkspace: React.FC = () => {
         },
         controller.signal
       );
+      const elapsedMs = Math.max(
+        0,
+        Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt)
+      );
+      const durationMs =
+        typeof res.duration_ms === 'number' && Number.isFinite(res.duration_ms)
+          ? Math.round(res.duration_ms)
+          : elapsedMs;
       setResult(res);
       setLastRunTarget(reqTarget);
       const tableAvailable = hasWalkResultRows(res);
       setViewMode(tableAvailable ? 'table' : !reqParse || res.mode === 'raw' ? 'raw' : 'json');
       rememberTarget(reqTarget);
 
-      const entry: WalkHistoryEntry = {
+      const entry: LocalWalkHistoryEntry = {
         id: `${Date.now()}`,
         timestamp: new Date().toISOString(),
         target: reqTarget,
@@ -315,6 +344,7 @@ export const WalkerWorkspace: React.FC = () => {
         timeout_ms: reqTimeoutMs,
         retries: reqRetries,
         count: res.count ?? 0,
+        duration_ms: durationMs,
       };
       persistHistory((prev) =>
         [
@@ -387,6 +417,15 @@ export const WalkerWorkspace: React.FC = () => {
     } else {
       setSortCol(col);
       setSortDir('asc');
+    }
+  };
+
+  const handleCopyCell = async (value: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      notify(`Copied ${label} to clipboard.`, 'success');
+    } catch {
+      notify('Unable to copy to clipboard.', 'error');
     }
   };
 
@@ -835,17 +874,10 @@ export const WalkerWorkspace: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      setTarget(item.target);
-                      setPort(item.port);
-                      setCommunity(item.community);
-                      setOid(item.oid);
-                      setParse(item.parse);
-                      setUseMibs(item.use_mibs);
-                      setJsonFormat(item.json_format);
-                      setTimeoutMs(clampTimeoutMs(item.timeout_ms ?? 2000));
-                      setRetries(clampRetries(item.retries ?? 1));
-                      void runWalk(item);
+                      loadHistoryIntoForm(item);
+                      notify(`Loaded ${item.oid} into form.`, 'info');
                     }}
+                    title="Load parameters into form"
                     className="flex-1 min-w-0 text-left cursor-pointer"
                   >
                     <div className="font-mono text-xs font-semibold text-[var(--tui-ink-primary)] truncate">
@@ -854,19 +886,37 @@ export const WalkerWorkspace: React.FC = () => {
                     <div className="font-mono text-[11px] text-[var(--tui-ink-muted)] truncate mt-0.5">
                       {item.oid}
                     </div>
-                    <div className="text-[10px] text-[var(--tui-ink-muted)] mt-0.5">
-                      {item.count} items · {clampTimeoutMs(item.timeout_ms ?? 2000)}ms ·{' '}
+                    <div className="text-[10px] text-[var(--tui-ink-muted)] mt-0.5 tabular-nums">
+                      {item.count} items
+                      {item.duration_ms != null ? ` · ${item.duration_ms}ms` : ''}
+                      {' · '}
                       {formatRelativeTime(item.timestamp)}
                     </div>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => persistHistory((prev) => prev.filter((h) => h.id !== item.id))}
-                    aria-label={`Remove ${item.oid} from history`}
-                    className="p-1 text-[var(--tui-ink-muted)] hover:text-[var(--tui-danger-ink)] cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={running}
+                      onClick={() => {
+                        loadHistoryIntoForm(item);
+                        void runWalk(item);
+                      }}
+                      title={`Re-run walk ${item.oid}`}
+                      aria-label={`Re-run walk ${item.oid}`}
+                      className="p-1 rounded text-[var(--tui-ink-muted)] hover:text-[var(--tui-brand-ink)] hover:bg-[var(--tui-brand-soft)] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => persistHistory((prev) => prev.filter((h) => h.id !== item.id))}
+                      title={`Remove ${item.oid} from history`}
+                      aria-label={`Remove ${item.oid} from history`}
+                      className="p-1 rounded text-[var(--tui-ink-muted)] hover:text-[var(--tui-danger-ink)] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               ))
             )}
@@ -948,6 +998,7 @@ export const WalkerWorkspace: React.FC = () => {
               <ClipboardList className="w-3.5 h-3.5" />
               <span>TSV</span>
             </button>
+            <span aria-hidden="true" className="h-5 w-px bg-[var(--tui-border-default)] mx-0.5" />
             <button
               type="button"
               disabled={!result}
@@ -999,10 +1050,20 @@ export const WalkerWorkspace: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => toggleSort('oid')}
-                        className="inline-flex items-center gap-1 hover:text-[var(--tui-ink-primary)] cursor-pointer"
+                        className={`inline-flex items-center gap-1 hover:text-[var(--tui-ink-primary)] cursor-pointer ${
+                          sortCol === 'oid' ? 'text-[var(--tui-ink-primary)]' : ''
+                        }`}
                       >
                         <span>{isGroupedLayout ? 'Metric' : 'OID'}</span>
-                        <ArrowUpDown className="w-3 h-3" />
+                        {sortCol === 'oid' ? (
+                          sortDir === 'asc' ? (
+                            <ArrowUp className="w-3 h-3 text-[var(--tui-brand)]" />
+                          ) : (
+                            <ArrowDown className="w-3 h-3 text-[var(--tui-brand)]" />
+                          )
+                        ) : (
+                          <ArrowUpDown className="w-3 h-3 opacity-50" />
+                        )}
                       </button>
                     </th>
                     <th
@@ -1013,10 +1074,20 @@ export const WalkerWorkspace: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => toggleSort('type')}
-                        className="inline-flex items-center gap-1 hover:text-[var(--tui-ink-primary)] cursor-pointer"
+                        className={`inline-flex items-center gap-1 hover:text-[var(--tui-ink-primary)] cursor-pointer ${
+                          sortCol === 'type' ? 'text-[var(--tui-ink-primary)]' : ''
+                        }`}
                       >
                         <span>{isGroupedLayout ? 'Module / Labels' : 'Type'}</span>
-                        <ArrowUpDown className="w-3 h-3" />
+                        {sortCol === 'type' ? (
+                          sortDir === 'asc' ? (
+                            <ArrowUp className="w-3 h-3 text-[var(--tui-brand)]" />
+                          ) : (
+                            <ArrowDown className="w-3 h-3 text-[var(--tui-brand)]" />
+                          )
+                        ) : (
+                          <ArrowUpDown className="w-3 h-3 opacity-50" />
+                        )}
                       </button>
                     </th>
                     <th
@@ -1027,10 +1098,20 @@ export const WalkerWorkspace: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => toggleSort('value')}
-                        className="inline-flex items-center gap-1 hover:text-[var(--tui-ink-primary)] cursor-pointer"
+                        className={`inline-flex items-center gap-1 hover:text-[var(--tui-ink-primary)] cursor-pointer ${
+                          sortCol === 'value' ? 'text-[var(--tui-ink-primary)]' : ''
+                        }`}
                       >
                         <span>Value</span>
-                        <ArrowUpDown className="w-3 h-3" />
+                        {sortCol === 'value' ? (
+                          sortDir === 'asc' ? (
+                            <ArrowUp className="w-3 h-3 text-[var(--tui-brand)]" />
+                          ) : (
+                            <ArrowDown className="w-3 h-3 text-[var(--tui-brand)]" />
+                          )
+                        ) : (
+                          <ArrowUpDown className="w-3 h-3 opacity-50" />
+                        )}
                       </button>
                     </th>
                     <th scope="col" className="py-2.5 px-3 w-12 text-right">
@@ -1040,14 +1121,32 @@ export const WalkerWorkspace: React.FC = () => {
                 </thead>
                 <tbody className="divide-y divide-[var(--tui-border-subtle)] bg-[var(--tui-bg-surface)] font-mono text-xs tabular-nums">
                   {filteredRows.map((row, i) => (
-                    <tr key={`${row.oid}-${i}`} className="hover:bg-[var(--tui-bg-hover)] transition-colors">
+                    <tr
+                      key={`${row.oid}-${i}`}
+                      className="group hover:bg-[var(--tui-bg-hover)] transition-colors"
+                    >
                       <td className="py-2 px-4 text-[var(--tui-ink-primary)] break-all">
-                        <div className="font-medium">{row.symbolic || row.oid}</div>
-                        {row.symbolic && row.numericOid && row.symbolic !== row.numericOid && (
-                          <div className="text-[10px] text-[var(--tui-ink-muted)] mt-0.5">
-                            {row.numericOid}
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-medium">{row.symbolic || row.oid}</div>
+                            {row.symbolic && row.numericOid && row.symbolic !== row.numericOid && (
+                              <div className="text-[10px] text-[var(--tui-ink-muted)] mt-0.5">
+                                {row.numericOid}
+                              </div>
+                            )}
                           </div>
-                        )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopyCell(row.numericOid || row.oid, 'OID')
+                            }
+                            title={`Copy OID (${row.numericOid || row.oid})`}
+                            aria-label={`Copy OID ${row.oid}`}
+                            className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity p-1 rounded text-[var(--tui-ink-muted)] hover:text-[var(--tui-ink-primary)] hover:bg-[var(--tui-bg-muted)] shrink-0 cursor-pointer"
+                          >
+                            <Copy className="w-3 h-3" />
+                          </button>
+                        </div>
                       </td>
                       <td className="py-2 px-4 text-[var(--tui-ink-muted)]">
                         <div className="whitespace-nowrap">{row.type}</div>
@@ -1058,15 +1157,28 @@ export const WalkerWorkspace: React.FC = () => {
                         )}
                       </td>
                       <td className="py-2 px-4 text-[var(--tui-ink-primary)] break-words">
-                        <span>{row.value}</span>
-                        {row.enumLabel && (
-                          <span className="ml-2 text-[var(--tui-info-ink)] font-medium">
-                            {row.enumLabel}({row.value})
-                          </span>
-                        )}
-                        {row.units && (
-                          <span className="ml-1.5 text-[var(--tui-ink-muted)]">{row.units}</span>
-                        )}
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <span>{row.value}</span>
+                            {row.enumLabel && (
+                              <span className="ml-2 text-[var(--tui-info-ink)] font-medium">
+                                {row.enumLabel}({row.value})
+                              </span>
+                            )}
+                            {row.units && (
+                              <span className="ml-1.5 text-[var(--tui-ink-muted)]">{row.units}</span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyCell(String(row.value), 'value')}
+                            title="Copy value"
+                            aria-label={`Copy value for ${row.oid}`}
+                            className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity p-1 rounded text-[var(--tui-ink-muted)] hover:text-[var(--tui-ink-primary)] hover:bg-[var(--tui-bg-muted)] shrink-0 cursor-pointer"
+                          >
+                            <Copy className="w-3 h-3" />
+                          </button>
+                        </div>
                       </td>
                       <td className="py-2 px-3 text-right whitespace-nowrap">
                         {(row.numericOid || row.oid) && (

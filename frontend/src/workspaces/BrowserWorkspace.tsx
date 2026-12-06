@@ -12,6 +12,7 @@ import {
   Loader2,
   Radar,
   Search,
+  Server,
   Table2,
   X,
 } from 'lucide-react';
@@ -27,7 +28,7 @@ import {
   toCsv,
 } from '../lib/workbench';
 import type { MibModuleTreeGroup, MibNodeRecord } from '../types/api';
-import { EmptyPane, StatusLabel } from '../components/UiPrimitives';
+import { EmptyPane } from '../components/UiPrimitives';
 
 type TreeMode = 'module' | 'oid';
 
@@ -1060,10 +1061,18 @@ export const BrowserWorkspace: React.FC = () => {
                       <h2 className="text-base font-mono font-bold text-[var(--tui-ink-primary)] break-all">
                         {detail.node.name}
                       </h2>
-                      <StatusLabel
-                        tone={detail.node.entry_type === 'notification' ? 'warning' : 'info'}
-                        label={detail.node.type || 'Object'}
-                      />
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 text-[10px] font-mono font-semibold border rounded-[4px] shrink-0 ${typeTagStyle(
+                          detail.node.entry_type === 'notification'
+                            ? 'NotificationType'
+                            : detail.node.type
+                        )}`}
+                      >
+                        {detail.node.entry_type === 'notification' ||
+                        detail.node.type === 'NotificationType'
+                          ? 'NOTIFICATION'
+                          : shortTypeLabel(detail.node.type)}
+                      </span>
                     </div>
                     <p className="text-xs font-mono text-[var(--tui-ink-muted)] mt-1 break-all">
                       {detail.node.full_name}
@@ -1071,7 +1080,26 @@ export const BrowserWorkspace: React.FC = () => {
                   </div>
 
                   {/* Cross-workspace handoffs */}
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    {(detail.node.type === 'MibScalar' || detail.node.type === 'MibTableColumn') &&
+                      (detail.node.full_name || detail.node.oid) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const base = detail.node.full_name || detail.node.oid;
+                            const overrideOid =
+                              detail.node.type === 'MibScalar' ? `${base}.0` : `${base}.1`;
+                            navigate('simulator', {
+                              browseOid: overrideOid,
+                              browseModule: detail.node.module,
+                            });
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border border-[var(--tui-border-control)] bg-[var(--tui-bg-surface)] text-[var(--tui-ink-primary)] hover:bg-[var(--tui-bg-hover)] transition-colors cursor-pointer"
+                        >
+                          <Server className="w-3.5 h-3.5 text-[var(--tui-brand)]" />
+                          Override in Simulator
+                        </button>
+                      )}
                     {detail.node.oid &&
                       detail.node.entry_type !== 'notification' &&
                       detail.node.type !== 'NotificationType' && (
