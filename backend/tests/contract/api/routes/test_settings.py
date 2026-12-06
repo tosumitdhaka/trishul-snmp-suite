@@ -30,6 +30,7 @@ def test_settings_routes_manage_session_and_app_preferences(isolated_db, monkeyp
 
     default_settings = asyncio.run(settings_module.get_settings_app(x_auth_token=token))
     assert default_settings["session_timeout"] == 3600
+    assert default_settings["mib_permissive_mode"] is False
     assert default_settings["mib_remote_sources"] == []
 
     updated_settings = asyncio.run(
@@ -39,6 +40,7 @@ def test_settings_routes_manage_session_and_app_preferences(isolated_db, monkeyp
                 auto_start_trap_receiver=True,
                 session_timeout=7200,
                 mib_auto_fetch=True,
+                mib_permissive_mode=True,
                 mib_remote_sources=["https://example.invalid/@mib@"],
             ),
             x_auth_token=token,
@@ -48,6 +50,7 @@ def test_settings_routes_manage_session_and_app_preferences(isolated_db, monkeyp
     assert updated_settings["auto_start_simulator"] is True
     assert updated_settings["auto_start_trap_receiver"] is True
     assert updated_settings["mib_auto_fetch"] is True
+    assert updated_settings["mib_permissive_mode"] is True
     assert updated_settings["mib_remote_sources"] == ["https://example.invalid/@mib@"]
     # Nothing is running yet, but both autostart flags are now on -> restart needed.
     assert updated_settings["restart_required"] is True

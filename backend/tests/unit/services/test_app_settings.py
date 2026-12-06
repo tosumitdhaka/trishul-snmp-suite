@@ -87,3 +87,25 @@ def test_settings_read_cache_is_shared_across_service_instances(isolated_db):
     # A second fresh instance reads the same cached snapshot, not the DB row.
     second = AppSettingsService()
     assert second.get_int("session_timeout_seconds") == 3600
+
+
+def test_mib_permissive_mode_setting_defaults_false_and_persists_bool(isolated_db):
+    del isolated_db
+
+    from app.services.app_settings import AppSettingsService, AppSettingsServiceError
+
+    service = AppSettingsService()
+    assert service.get_bool("mib_permissive_mode") is False
+
+    listed = service.list_settings()
+    item = next(entry for entry in listed["items"] if entry["key"] == "mib_permissive_mode")
+    assert item["type"] == "boolean"
+    assert item["default"] is False
+    assert item["value"] is False
+    assert item["constraints"] == {}
+
+    service.update_settings({"mib_permissive_mode": True})
+    assert service.get_bool("mib_permissive_mode") is True
+
+    with pytest.raises(AppSettingsServiceError, match="must be a boolean"):
+        service.update_settings({"mib_permissive_mode": "yes"})
