@@ -5,6 +5,8 @@ import asyncio
 import pytest
 from fastapi import HTTPException
 
+from app.core.deps import get_current_user
+
 pytestmark = pytest.mark.contract
 
 
@@ -44,13 +46,13 @@ def test_stats_routes_delegate_to_service_layer_and_broadcast(isolated_db, monke
     monkeypatch.setattr(stats_module.stats_service, "reset_stats", fake_reset_stats)
     monkeypatch.setattr(stats_module, "broadcast_stats", fake_broadcast_stats)
 
-    stats = asyncio.run(stats_module.get_stats(x_auth_token=token))
+    stats = asyncio.run(stats_module.get_stats(user=get_current_user(token)))
     assert stats == {"walker": {"walks_executed": 3}}
     assert captured["get"][1] == ("history", settings)
     assert captured["get"][2] is runtime
     assert captured["get"][3] == settings
 
-    reset = asyncio.run(stats_module.reset_stats(x_auth_token=token))
+    reset = asyncio.run(stats_module.reset_stats(user=get_current_user(token)))
     assert reset == {"status": "reset"}
     assert captured["reset"][1] == ("history", settings)
     assert captured["reset"][2] is runtime
@@ -63,5 +65,5 @@ def test_stats_routes_require_auth(isolated_db):
     del isolated_db
 
     with pytest.raises(HTTPException) as excinfo:
-        asyncio.run(stats_module.get_stats(x_auth_token=None))
+        asyncio.run(stats_module.get_stats(user=get_current_user(None)))
     assert excinfo.value.status_code == 401

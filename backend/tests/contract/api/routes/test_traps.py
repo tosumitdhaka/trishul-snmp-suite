@@ -5,6 +5,8 @@ import asyncio
 import pytest
 from fastapi import HTTPException
 
+from app.core.deps import get_current_user
+
 pytestmark = pytest.mark.contract
 
 
@@ -94,20 +96,20 @@ def test_trap_routes_delegate_to_service_layer_and_manage_history(isolated_db, m
     monkeypatch.setattr(traps_module, "EventHistoryService", lambda runtime_settings: ("history", runtime_settings))
     monkeypatch.setattr(traps_module, "broadcast_stats", fake_broadcast_stats)
 
-    status = asyncio.run(traps_module.get_trap_status(x_auth_token=token))
+    status = asyncio.run(traps_module.get_trap_status(user=get_current_user(token)))
     assert status["running"] is True
     assert captured["status"] == (state, runtime)
 
     started = asyncio.run(
         traps_module.start_trap_listener(
             traps_module.TrapListenerBody(port=2162, community="public", resolve_mibs=True),
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert started == {"status": "started"}
     assert captured["start"] == (2162, "public", True, settings, state, runtime)
 
-    stopped = asyncio.run(traps_module.stop_trap_listener(x_auth_token=token))
+    stopped = asyncio.run(traps_module.stop_trap_listener(user=get_current_user(token)))
     assert stopped == {"status": "stopped"}
     assert captured["stop"] == (settings, state, runtime)
 
@@ -126,7 +128,7 @@ def test_trap_routes_delegate_to_service_layer_and_manage_history(isolated_db, m
                     )
                 ],
             ),
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert sent == {"status": "sent"}
@@ -140,11 +142,11 @@ def test_trap_routes_delegate_to_service_layer_and_manage_history(isolated_db, m
         runtime,
     )
 
-    listed = traps_module.list_traps(limit=100, offset=0, x_auth_token=token)
+    listed = traps_module.list_traps(limit=100, offset=0, user=get_current_user(token))
     assert listed == {"data": [], "count": 0, "total": 0, "limit": 100, "offset": 0}
     assert captured["list"] == (state, ("history", settings), 100, 0)
 
-    paged = traps_module.list_traps(limit=50, offset=100, x_auth_token=token)
+    paged = traps_module.list_traps(limit=50, offset=100, user=get_current_user(token))
     assert paged["limit"] == 50
     assert paged["offset"] == 100
     assert captured["list"] == (state, ("history", settings), 50, 100)
@@ -164,7 +166,7 @@ def test_trap_routes_delegate_to_service_layer_and_manage_history(isolated_db, m
                     )
                 ],
             ),
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert informed["status"] == "sent"
@@ -185,7 +187,7 @@ def test_trap_routes_delegate_to_service_layer_and_manage_history(isolated_db, m
         traps_module.replay_trap_event(
             7,
             traps_module.TrapReplayBody(host="203.0.113.20", port=1162, community="lab"),
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert replayed["replayed_from_event_id"] == 7
@@ -199,7 +201,7 @@ def test_trap_routes_delegate_to_service_layer_and_manage_history(isolated_db, m
                 source_host="192.0.2.10",
                 source_port=1162,
             ),
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert decoded["event"]["notification_name"] == "IF-MIB::linkDown"
@@ -212,11 +214,11 @@ def test_trap_routes_delegate_to_service_layer_and_manage_history(isolated_db, m
         runtime,
     )
 
-    cleared = asyncio.run(traps_module.clear_traps(x_auth_token=token))
+    cleared = asyncio.run(traps_module.clear_traps(user=get_current_user(token)))
     assert cleared == {"status": "cleared"}
     assert captured["clear"] == ("history", settings)
 
-    deleted = asyncio.run(traps_module.delete_trap_event(9, x_auth_token=token))
+    deleted = asyncio.run(traps_module.delete_trap_event(9, user=get_current_user(token)))
     assert deleted == {"status": "deleted", "id": 9}
     assert captured["delete"] == (("history", settings), 9)
     assert broadcasts == [settings, settings]
@@ -247,7 +249,7 @@ def test_trap_send_route_rejects_invalid_object_identifier_values(isolated_db, m
                         )
                     ],
                 ),
-                x_auth_token=_login_token(),
+                user=get_current_user(_login_token()),
             )
         )
 
@@ -262,7 +264,7 @@ def test_trap_routes_require_auth_and_update_resolve_mibs(isolated_db, monkeypat
     broadcasts: list[object] = []
 
     with pytest.raises(HTTPException) as excinfo:
-        asyncio.run(traps_module.get_trap_status(x_auth_token=None))
+        asyncio.run(traps_module.get_trap_status(user=get_current_user(None)))
     assert excinfo.value.status_code == 401
 
     monkeypatch.setattr(
@@ -278,7 +280,7 @@ def test_trap_routes_require_auth_and_update_resolve_mibs(isolated_db, monkeypat
     payload = asyncio.run(
         traps_module.set_resolve_mibs(
             traps_module.TrapResolveMibsBody(resolve_mibs=False),
-            x_auth_token=_login_token(),
+            user=get_current_user(_login_token()),
         )
     )
     assert payload == {"resolve_mibs": False}
@@ -312,7 +314,7 @@ def test_inform_route_translates_ack_failure_to_http_error(isolated_db, monkeypa
                     oid="1.3.6.1.6.3.1.1.5.3",
                     varbinds=[],
                 ),
-                x_auth_token=_login_token(),
+                user=get_current_user(_login_token()),
             )
         )
     assert excinfo.value.status_code == 400
@@ -351,7 +353,7 @@ def test_replay_decode_delete_routes_translate_service_errors(isolated_db, monke
             traps_module.replay_trap_event(
                 3,
                 traps_module.TrapReplayBody(),
-                x_auth_token=token,
+                user=get_current_user(token),
             )
         )
     assert excinfo.value.status_code == 400
@@ -361,14 +363,14 @@ def test_replay_decode_delete_routes_translate_service_errors(isolated_db, monke
         asyncio.run(
             traps_module.decode_trap_payload(
                 traps_module.TrapDecodeBody(payload="not-hex"),
-                x_auth_token=token,
+                user=get_current_user(token),
             )
         )
     assert excinfo.value.status_code == 400
     assert "hexadecimal" in excinfo.value.detail
 
     with pytest.raises(HTTPException) as excinfo:
-        asyncio.run(traps_module.delete_trap_event(404, x_auth_token=token))
+        asyncio.run(traps_module.delete_trap_event(404, user=get_current_user(token)))
     assert excinfo.value.status_code == 400
     assert "404" in excinfo.value.detail
 

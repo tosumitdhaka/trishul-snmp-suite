@@ -5,6 +5,8 @@ import asyncio
 import pytest
 from fastapi import HTTPException
 
+from app.core.deps import get_current_user
+
 pytestmark = pytest.mark.contract
 
 
@@ -39,7 +41,7 @@ def test_get_mib_objects_carries_enum_values_for_enum_nodes(isolated_db):
     # B-1: the picker searches per object now; exact-name searches return the
     # object first so per-field assertions stay stable.
     def _one(search: str) -> dict:
-        return mibs_module.get_mib_objects(search=search, limit=50, x_auth_token=token)["objects"][0]
+        return mibs_module.get_mib_objects(search=search, limit=50, user=get_current_user(token))["objects"][0]
 
     by_name = {search: _one(search) for search in (
         "ifAdminStatus", "ifDescr", "ifType", "ifSpeed", "ifInOctets", "sysUpTime",
@@ -77,30 +79,30 @@ def test_get_mib_objects_search_is_ranked_capped_and_excludes_notifications(isol
         BundleCompileRequest(mib_names=["IF-MIB", "SNMPv2-MIB"], activate=True)
     )
 
-    assert mibs_module.get_mib_objects(search="", limit=50, x_auth_token=token) == {"objects": []}
-    assert mibs_module.get_mib_objects(search="   ", limit=50, x_auth_token=token) == {"objects": []}
+    assert mibs_module.get_mib_objects(search="", limit=50, user=get_current_user(token)) == {"objects": []}
+    assert mibs_module.get_mib_objects(search="   ", limit=50, user=get_current_user(token)) == {"objects": []}
 
     # NOTIFICATION-TYPE/TRAP-TYPE nodes stay excluded (linkDown is one).
-    assert mibs_module.get_mib_objects(search="linkDown", limit=50, x_auth_token=token) == {"objects": []}
+    assert mibs_module.get_mib_objects(search="linkDown", limit=50, user=get_current_user(token)) == {"objects": []}
 
     # Ranked: exact full_name wins.
     exact = mibs_module.get_mib_objects(
-        search="SNMPv2-MIB::sysDescr", limit=50, x_auth_token=token
+        search="SNMPv2-MIB::sysDescr", limit=50, user=get_current_user(token)
     )["objects"]
     assert [obj["full_name"] for obj in exact] == ["SNMPv2-MIB::sysDescr"]
 
     # Name-prefix matches rank before substring matches and sort alphabetically.
-    prefixed = mibs_module.get_mib_objects(search="sys", limit=50, x_auth_token=token)["objects"]
+    prefixed = mibs_module.get_mib_objects(search="sys", limit=50, user=get_current_user(token))["objects"]
     assert len(prefixed) > 5
     assert all(obj["full_name"].startswith("SNMPv2-MIB::sys") for obj in prefixed)
     assert prefixed[0]["name"] == "sysContact"
 
     # Capped at the requested limit.
-    capped = mibs_module.get_mib_objects(search="if", limit=5, x_auth_token=token)["objects"]
+    capped = mibs_module.get_mib_objects(search="if", limit=5, user=get_current_user(token))["objects"]
     assert len(capped) == 5
 
     # Payload fields stay intact on search results.
-    admin = mibs_module.get_mib_objects(search="ifAdminStatus", limit=50, x_auth_token=token)["objects"][0]
+    admin = mibs_module.get_mib_objects(search="ifAdminStatus", limit=50, user=get_current_user(token))["objects"][0]
     assert admin["enum_values"] == [
         {"label": "up", "value": 1},
         {"label": "down", "value": 2},
@@ -118,7 +120,7 @@ def test_mib_routes_report_empty_catalog_shapes_when_no_bundle(isolated_db):
     del isolated_db
 
     token = _login_token()
-    assert mibs_module.get_mib_status(x_auth_token=token) == {
+    assert mibs_module.get_mib_status(user=get_current_user(token)) == {
         "loaded": 0,
         "failed": 0,
         "mibs": [],
@@ -133,12 +135,12 @@ def test_mib_routes_report_empty_catalog_shapes_when_no_bundle(isolated_db):
         "active_bundle_id": None,
         "active_bundle_label": "active-bundle",
     }
-    assert mibs_module.get_mib_objects(x_auth_token=token) == {"objects": []}
-    assert mibs_module.get_mib_traps(x_auth_token=token) == {"traps": []}
+    assert mibs_module.get_mib_objects(user=get_current_user(token)) == {"objects": []}
+    assert mibs_module.get_mib_traps(user=get_current_user(token)) == {"traps": []}
     assert mibs_module.resolve_mib(
         oid="1.3.6.1.2.1.1.5.0",
         mode="symbolic",
-        x_auth_token=token,
+        user=get_current_user(token),
     ) == {
         "input": "1.3.6.1.2.1.1.5.0",
         "output": "1.3.6.1.2.1.1.5.0",
@@ -167,7 +169,7 @@ def test_validate_upload_route_reads_files_and_forwards_source_group(isolated_db
         mibs_module.validate_batch(
             files=[DummyUploadFile("TEST-MIB.mib", b"TEST CONTENT")],
             source_group="vendor/core",
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert payload == {"can_upload": True, "files": [{"name": "TEST-MIB"}]}
@@ -191,7 +193,7 @@ def test_upload_routes_reject_oversized_files(isolated_db, monkeypatch):
             mibs_module.validate_batch(
                 files=[DummyUploadFile("huge.mib", b"x" * (cap + 1))],
                 source_group=None,
-                x_auth_token=token,
+                user=get_current_user(token),
             )
         )
     assert excinfo.value.status_code == 413
@@ -202,7 +204,7 @@ def test_upload_routes_reject_oversized_files(isolated_db, monkeypatch):
         asyncio.run(
             mibs_module.upload_mibs(
                 files=[DummyUploadFile("huge.mib", b"x" * (cap + 1))],
-                x_auth_token=token,
+                user=get_current_user(token),
             )
         )
     assert excinfo.value.status_code == 413
@@ -225,7 +227,7 @@ def test_upload_routes_reject_oversized_files(isolated_db, monkeypatch):
         mibs_module.validate_batch(
             files=[DummyUploadFile("edge.mib", at_cap)],
             source_group=None,
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert payload == {"can_upload": True, "files": []}
@@ -281,7 +283,7 @@ def test_upload_route_parses_compile_targets_and_broadcasts(isolated_db, monkeyp
             compile_mode="partial",
             compile_targets='["IF-MIB", "SNMPv2-MIB", ""]',
             source_group="vendor",
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert payload == {"results": [{"status": "loaded"}]}
@@ -309,7 +311,7 @@ def test_upload_route_rejects_invalid_compile_target_json(isolated_db):
             mibs_module.upload_mibs(
                 files=[],
                 compile_targets="not-json",
-                x_auth_token=token,
+                user=get_current_user(token),
             )
         )
 
@@ -318,7 +320,7 @@ def test_upload_route_rejects_invalid_compile_target_json(isolated_db):
             mibs_module.upload_mibs(
                 files=[],
                 compile_targets='{"name":"TEST-MIB"}',
-                x_auth_token=token,
+                user=get_current_user(token),
             )
         )
 
@@ -371,7 +373,7 @@ def test_export_route_returns_attachment_response(isolated_db, monkeypatch):
             source_groups=["vendor"],
             export_type="catalog",
         ),
-        x_auth_token=token,
+        user=get_current_user(token),
     )
     assert response.body == b'{"modules":[]}'
     assert response.media_type == "application/json"
@@ -411,7 +413,7 @@ def test_download_route_returns_attachment_response(isolated_db, monkeypatch):
 
     response = mibs_module.download_mib_sources(
         mibs_module.MibDownloadBody(paths=["vendor/TEST-MIB.mib"]),
-        x_auth_token=token,
+        user=get_current_user(token),
     )
     assert response.body == b"TEST CONTENT"
     assert response.media_type == "application/octet-stream"
@@ -465,13 +467,13 @@ def test_mib_mutation_routes_delegate_and_broadcast(isolated_db, monkeypatch):
     monkeypatch.setattr(mibs_module, "broadcast_mibs", fake_broadcast_mibs)
     monkeypatch.setattr(mibs_module, "broadcast_stats", fake_broadcast_stats)
 
-    assert asyncio.run(mibs_module.reload_mibs(x_auth_token=token)) == {"loaded": 4, "failed": 0}
+    assert asyncio.run(mibs_module.reload_mibs(user=get_current_user(token))) == {"loaded": 4, "failed": 0}
     assert captured["reload"] == (settings, state, bundle_service)
 
     fetched = asyncio.run(
         mibs_module.fetch_dependencies(
             mibs_module.DependencyFetchBody(dependencies=["MISSING-DEP-MIB"], reload_after_fetch=False),
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert fetched == {"resolved": ["MISSING-DEP-MIB"]}
@@ -480,7 +482,7 @@ def test_mib_mutation_routes_delegate_and_broadcast(isolated_db, monkeypatch):
     fetched_with_reload = asyncio.run(
         mibs_module.fetch_dependencies(
             mibs_module.DependencyFetchBody(dependencies=["MISSING-DEP-MIB"]),
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert fetched_with_reload == {"resolved": ["MISSING-DEP-MIB"]}
@@ -489,13 +491,13 @@ def test_mib_mutation_routes_delegate_and_broadcast(isolated_db, monkeypatch):
     assert ("mibs", settings) in broadcasts
 
     assert asyncio.run(
-        mibs_module.delete_mib_file(path="vendor/TEST-MIB.mib", x_auth_token=token)
+        mibs_module.delete_mib_file(path="vendor/TEST-MIB.mib", user=get_current_user(token))
     ) == {"filename": "vendor/TEST-MIB.mib"}
 
     assert asyncio.run(
         mibs_module.delete_mib_batch(
             mibs_module.MibDeleteBatchBody(paths=["vendor/A.mib", "vendor/B.mib"]),
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     ) == {"deleted": 2}
     assert captured["delete_batch"] == (
@@ -505,7 +507,7 @@ def test_mib_mutation_routes_delegate_and_broadcast(isolated_db, monkeypatch):
         bundle_service,
     )
 
-    assert asyncio.run(mibs_module.delete_mib("vendor/C.mib", x_auth_token=token)) == {
+    assert asyncio.run(mibs_module.delete_mib("vendor/C.mib", user=get_current_user(token))) == {
         "filename": "vendor/C.mib"
     }
     assert captured["delete"] == [
@@ -535,7 +537,7 @@ def test_mib_routes_require_auth_and_translate_service_errors(isolated_db, monke
     from app.services.mibs_service import MibsError
 
     with pytest.raises(HTTPException) as excinfo:
-        mibs_module.get_mib_status(x_auth_token=None)
+        mibs_module.get_mib_status(user=get_current_user(None))
     assert excinfo.value.status_code == 401
 
     monkeypatch.setattr(
@@ -550,6 +552,6 @@ def test_mib_routes_require_auth_and_translate_service_errors(isolated_db, monke
     )
 
     with pytest.raises(HTTPException) as excinfo:
-        asyncio.run(mibs_module.reload_mibs(x_auth_token=_login_token()))
+        asyncio.run(mibs_module.reload_mibs(user=get_current_user(_login_token())))
     assert excinfo.value.status_code == 400
     assert excinfo.value.detail == "reload failed"

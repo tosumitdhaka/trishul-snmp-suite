@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from app.core.deps import UserPrincipal, get_current_user
 from app.services import walker_service
-from app.services.session import SessionService, SessionServiceError
 from app.services.state_store import get_state_store
 from app.services.walker_service import WalkerError
 
@@ -27,19 +27,12 @@ class WalkBody(BaseModel):
     max_repetitions: int = Field(10, ge=1, le=50)
 
 
-def _require_auth(token: str | None) -> None:
-    try:
-        SessionService().require_username(token)
-    except SessionServiceError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-
-
 @router.post("/walk/execute")
 async def execute_walk(
     body: WalkBody,
-    x_auth_token: str | None = Header(default=None),
+    user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _require_auth(x_auth_token)
+    del user
     from app.core.config import get_settings
     from app.services.runtime import get_runtime_service
     try:

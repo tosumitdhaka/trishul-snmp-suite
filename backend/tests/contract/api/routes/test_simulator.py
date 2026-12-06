@@ -5,6 +5,8 @@ import asyncio
 import pytest
 from fastapi import HTTPException
 
+from app.core.deps import get_current_user
+
 pytestmark = pytest.mark.contract
 
 
@@ -68,7 +70,7 @@ def test_simulator_routes_delegate_to_service_layer(isolated_db, monkeypatch):
     monkeypatch.setattr(simulator_module.simulator_service, "restart", fake_restart)
     monkeypatch.setattr(simulator_module.simulator_service, "get_status", fake_get_status)
 
-    assert simulator_module.get_simulator_data(x_auth_token=token) == {
+    assert simulator_module.get_simulator_data(user=get_current_user(token)) == {
         "1.3.6.1.2.1.1.5.0": "demo-agent"
     }
     assert captured["get_custom_data"] == settings
@@ -76,7 +78,7 @@ def test_simulator_routes_delegate_to_service_layer(isolated_db, monkeypatch):
     saved = asyncio.run(
         simulator_module.save_simulator_data(
             {"1.3.6.1.2.1.1.5.0": "demo-agent"},
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert saved == {"status": "saved"}
@@ -86,11 +88,11 @@ def test_simulator_routes_delegate_to_service_layer(isolated_db, monkeypatch):
         runtime,
     )
 
-    logs = asyncio.run(simulator_module.get_simulator_logs(limit=25, x_auth_token=token))
+    logs = asyncio.run(simulator_module.get_simulator_logs(limit=25, user=get_current_user(token)))
     assert logs["limit"] == 25
     assert captured["get_logs"] == (25, runtime)
 
-    assert asyncio.run(simulator_module.clear_simulator_logs(x_auth_token=token)) == {
+    assert asyncio.run(simulator_module.clear_simulator_logs(user=get_current_user(token))) == {
         "status": "cleared"
     }
     assert captured["clear_logs"] == runtime
@@ -98,19 +100,19 @@ def test_simulator_routes_delegate_to_service_layer(isolated_db, monkeypatch):
     started = asyncio.run(
         simulator_module.start_simulator(
             simulator_module.SimulatorStartBody(port=1161, community="public"),
-            x_auth_token=token,
+            user=get_current_user(token),
         )
     )
     assert started == {"status": "started", "port": 1161, "community": "public"}
     assert captured["start"] == (1161, "public", settings, state, runtime)
 
-    assert asyncio.run(simulator_module.stop_simulator(x_auth_token=token)) == {"status": "stopped"}
+    assert asyncio.run(simulator_module.stop_simulator(user=get_current_user(token))) == {"status": "stopped"}
     assert captured["stop"] == (settings, state, runtime)
 
-    assert asyncio.run(simulator_module.restart_simulator(x_auth_token=token)) == {"status": "started"}
+    assert asyncio.run(simulator_module.restart_simulator(user=get_current_user(token))) == {"status": "started"}
     assert captured["restart"] == (settings, state, runtime)
 
-    assert asyncio.run(simulator_module.get_simulator_status(x_auth_token=token)) == {
+    assert asyncio.run(simulator_module.get_simulator_status(user=get_current_user(token))) == {
         "running": True,
         "port": 1161,
         "community": "public",
@@ -123,7 +125,7 @@ def test_simulator_routes_require_auth_and_translate_service_errors(isolated_db,
     from app.services.simulator_service import SimulatorError
 
     with pytest.raises(HTTPException) as excinfo:
-        simulator_module.get_simulator_data(x_auth_token=None)
+        simulator_module.get_simulator_data(user=get_current_user(None))
     assert excinfo.value.status_code == 401
 
     monkeypatch.setattr(
@@ -142,7 +144,7 @@ def test_simulator_routes_require_auth_and_translate_service_errors(isolated_db,
         asyncio.run(
             simulator_module.start_simulator(
                 simulator_module.SimulatorStartBody(port=1161, community="public"),
-                x_auth_token=_login_token(),
+                user=get_current_user(_login_token()),
             )
         )
     assert excinfo.value.status_code == 400
