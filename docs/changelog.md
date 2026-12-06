@@ -4,13 +4,40 @@ All notable changes to Trishul SNMP Suite will be documented in this file.
 
 This file intentionally retains historical `1.x` release entries. Those
 sections are release history, not the operator source of truth for the shipped
-`2.3.0` UI or runtime behavior.
+`2.4.0` UI or runtime behavior.
 
-The current stable release line is `2.3.0`. The entries below `2.3.0` are
+The current stable release line is `2.4.0`. The entries below `2.4.0` are
 historical releases retained for release history.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+---
+
+## [2.4.0] - 2026-12-06
+
+Hardening, performance, and reliability release upgrading the upstream SMI/SNMP stack, delivering a 7–9× live SNMP runtime speedup, adding opt-in Permissive MIB Validation, and closing all 24 findings from the `v2.3.0` comprehensive audit.
+
+### Performance
+- **Upstream Library Upgrades**: Upgraded to `trishul-smi==0.6.0` and `trishul-snmp==0.7.2`, cutting cold library imports by ~19–20× (`57–64 ms → 3.0–3.2 ms`), warm-Lark MIB compilation by 2.47× (`235.191 ms → 95.310 ms`), and FastAPI startup (`import app.main`) by `90.7 ms` and `-7.11 MB` peak RSS.
+- **8–10× Live SNMP Runtime Speedup**: Eliminated suite-side runtime bottlenecks via managed `SnmpClientPool` (single shared UDP socket, 17.37× faster 20× concurrent GET), in-memory lazy `MibBundle` caching (`load_bundle(..., lazy=True)`, 2.91× faster bundle load), debounced responder stats and concurrent bounded WebSocket broadcasts, and SQLite WAL mode (`PRAGMA journal_mode=WAL`, `busy_timeout=5000`, `synchronous=NORMAL`, `foreign_keys=ON`) with throttled auth session writes. End-to-end `RuntimeService.manager_get` improved **8.97×** (`6.926 ms → 0.772 ms`) and `manager_walk` improved **7.56×** (`17.257 ms → 2.284 ms`). Full methodology and results are published in [docs/benchmarks.md](benchmarks.md).
+- **Non-Blocking MIB Compiles & Search Index**: Offloaded synchronous MIB compilation and bundle activation to worker threads (`asyncio.to_thread`) with serialized compile locking, added pre-lowercased MIB search indexing, and introduced configurable retention pruning (`TRISHUL_TRAP_HISTORY_MAX_ROWS`, `TRISHUL_BUNDLE_RETAIN_COUNT`).
+
+### Added
+- **Opt-In Permissive MIB Validation (Fixes #44)**: Added persisted `mib_permissive_mode` setting (default `False`, exposed as **Permissive MIB Validation** in `Settings`) wired into `trishul-smi 0.6.0` `CompilerConfig(..., permissive=...)`, surfacing contextual parse diagnostics and compiler warnings for non-strict vendor MIBs while keeping strict SMIv2 validation as the default.
+- **Readiness Health & Shared Auth Dependency**: Enhanced `/api/health` with SQLite connectivity and active bundle readiness checks, unified route authentication under a shared FastAPI `require_auth` (`X-Auth-Token`) dependency, and added WebSocket subprotocol/ticket authentication alongside deprecated `?token=` compatibility.
+
+### Frontend Stability & Performance
+- **Code Splitting & Fault Isolation**: Lazy-loaded all 7 workspaces via `React.lazy` + `Suspense` and wrapped the workspace outlet in a typed `ErrorBoundary` with one-click workspace recovery.
+- **External Telemetry Store**: Moved high-frequency WebSocket telemetry (`status`, `stats`, `traps`, `simulatorLogs`) into an external `useSyncExternalStore` store so live traffic no longer re-renders unrelated workspaces or navigation chrome.
+- **Issue #39 Fixes & Large-List Optimization**: Resolved stale WebSocket handler guards, logout telemetry sequence resets, UI accessibility/control gaps, and Vite/CORS dev origin alignment (`localhost:3000`).
+
+### Security & DevOps
+- **Authentication & Input Hardening**: Upgraded password storage in `SessionService` to `hashlib.scrypt` with transparent legacy SHA-256 migration on login, added sliding-window login rate limiting (`429 Too Many Requests`), added an `@mib@` remote fetch SSRF guard blocking private/loopback/link-local targets, added HTTP security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`), and enforced WebSocket `Origin` validation (`1008`) with immediate socket teardown on logout and credential rotation.
+- **Container & Installer Hardening**: Updated `Dockerfile` to run as non-root `USER trishul` (`UID/GID 10001`), hardened `docker-compose.yml` with `cap_drop: ALL` and `no-new-privileges:true`, fixed command-injection handling in `install-trishul-snmp-suite.sh` `restore_data()`, and added a unified CI workflow (`.github/workflows/ci.yml`) gating backend tests, coverage, frontend typecheck/lint/test/build, and dependency audits.
+
+### Migration
+- Pull or rebuild `2.4.0` and restart the suite. Existing SQLite state, MIB bundles, and custom SNMP data overrides remain compatible; legacy password hashes upgrade transparently to `scrypt` on next login, and no manual database migration is required.
 
 ---
 
@@ -575,6 +602,7 @@ Closes the full 151-finding end-to-end review (backend-to-frontend, code-to-UI/U
 
 ---
 
+[2.4.0]: https://github.com/tosumitdhaka/trishul-snmp-suite/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/tosumitdhaka/trishul-snmp-suite/compare/v2.2.4...v2.3.0
 [2.2.4]: https://github.com/tosumitdhaka/trishul-snmp-suite/compare/v2.2.3...v2.2.4
 [2.2.3]: https://github.com/tosumitdhaka/trishul-snmp-suite/compare/v2.2.2...v2.2.3
