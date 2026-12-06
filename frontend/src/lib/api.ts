@@ -34,6 +34,79 @@ const USER_KEY = 'trishul_user';
 const LEGACY_TOKEN_KEY = 'snmp_token';
 const LEGACY_USER_KEY = 'snmp_username';
 
+const DEFAULT_API_BASE = '/api';
+
+export interface ApiBases {
+  core: string;
+  mib: string;
+  snmp: string;
+}
+
+export function normalizeApiBase(base: string | undefined, fallback = DEFAULT_API_BASE): string {
+  const trimmed = (base ?? '').trim();
+  if (!trimmed) {
+    return fallback.replace(/\/+$/, '');
+  }
+  return trimmed.replace(/\/+$/, '');
+}
+
+function joinApiUrl(base: string, path: string): string {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return `${base}${normalizedPath}`;
+}
+
+export const CORE_API_BASE = normalizeApiBase(
+  import.meta.env.VITE_CORE_API_BASE || DEFAULT_API_BASE
+);
+export const MIB_API_BASE = normalizeApiBase(
+  import.meta.env.VITE_MIB_API_BASE || DEFAULT_API_BASE
+);
+export const SNMP_API_BASE = normalizeApiBase(
+  import.meta.env.VITE_SNMP_API_BASE || DEFAULT_API_BASE
+);
+
+const runtimeApiBases: ApiBases = {
+  core: CORE_API_BASE,
+  mib: MIB_API_BASE,
+  snmp: SNMP_API_BASE,
+};
+
+export function getApiBases(): ApiBases {
+  return { ...runtimeApiBases };
+}
+
+export function configureApiBases(overrides: Partial<ApiBases>): ApiBases {
+  if (overrides.core !== undefined) {
+    runtimeApiBases.core = normalizeApiBase(overrides.core, CORE_API_BASE);
+  }
+  if (overrides.mib !== undefined) {
+    runtimeApiBases.mib = normalizeApiBase(overrides.mib, MIB_API_BASE);
+  }
+  if (overrides.snmp !== undefined) {
+    runtimeApiBases.snmp = normalizeApiBase(overrides.snmp, SNMP_API_BASE);
+  }
+  return getApiBases();
+}
+
+export function resetApiBases(): ApiBases {
+  runtimeApiBases.core = CORE_API_BASE;
+  runtimeApiBases.mib = MIB_API_BASE;
+  runtimeApiBases.snmp = SNMP_API_BASE;
+  return getApiBases();
+}
+
+export function coreUrl(path: string): string {
+  return joinApiUrl(runtimeApiBases.core, path);
+}
+
+export function mibUrl(path: string): string {
+  return joinApiUrl(runtimeApiBases.mib, path);
+}
+
+export function snmpUrl(path: string): string {
+  return joinApiUrl(runtimeApiBases.snmp, path);
+}
+
 let unauthorizedHandler: (() => void) | null = null;
 
 export function setUnauthorizedHandler(fn: (() => void) | null): void {
@@ -139,7 +212,7 @@ export async function parseErrorMessage(res: Response): Promise<string> {
 }
 
 async function requestJson<T>(
-  path: string,
+  url: string,
   options: RequestInit = {},
   opts: { auth?: boolean } = {}
 ): Promise<T> {
@@ -155,13 +228,14 @@ async function requestJson<T>(
     ...(options.headers ? Object.fromEntries(new Headers(options.headers).entries()) : {}),
   };
 
-  const res = await fetch(`/api${path}`, {
+  const res = await fetch(url, {
     ...options,
     headers: mergedHeaders,
     cache: 'no-store',
   });
 
-  if (res.status === 401 && useAuth && !path.startsWith('/settings/login') && !path.startsWith('/settings/check')) {
+  const isAuthEndpoint = /\/settings\/(login|check)(?:[?#]|$)/.test(url);
+  if (res.status === 401 && useAuth && !isAuthEndpoint) {
     unauthorizedHandler?.();
   }
 
@@ -177,8 +251,8 @@ async function requestJson<T>(
   return (await res.json()) as T;
 }
 
-async function requestBlob(path: string, body: unknown): Promise<{ blob: Blob; filename: string }> {
-  const res = await fetch(`/api${path}`, {
+async function requestBlob(url: string, body: unknown): Promise<{ blob: Blob; filename: string }> {
+  const res = await fetch(url, {
     method: 'POST',
     headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),
@@ -197,82 +271,84 @@ async function requestBlob(path: string, body: unknown): Promise<{ blob: Blob; f
 
 export const api = {
   // System & Auth
-  getMeta: (signal?: AbortSignal) => requestJson<AppMeta>('/meta', { signal }, { auth: false }),
-  checkAuth: (signal?: AbortSignal) => requestJson<AuthCheckResponse>('/settings/check', { signal }),
+  getMeta: (signal?: AbortSignal) => requestJson<AppMeta>(coreUrl('/meta'), { signal }, { auth: false }),
+  checkAuth: (signal?: AbortSignal) => requestJson<AuthCheckResponse>(coreUrl('/settings/check'), { signal }),
   login: (username: string, password: string) =>
     requestJson<LoginResponse>(
-      '/settings/login',
+      coreUrl('/settings/login'),
       { method: 'POST', body: JSON.stringify({ username, password }) },
       { auth: false }
     ),
-  logout: () => requestJson<{ status: string }>('/settings/logout', { method: 'POST' }),
+  logout: () => requestJson<{ status: string }>(coreUrl('/settings/logout'), { method: 'POST' }),
   updateCredentials: (payload: { current_password: string; username: string; password: string }) =>
-    requestJson<{ status: string; message?: string; reauth_required?: boolean }>('/settings/auth', {
+    requestJson<{ status: string; message?: string; reauth_required?: boolean }>(coreUrl('/settings/auth'), {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  getAppSettings: (signal?: AbortSignal) => requestJson<AppSettings>('/settings/app', { signal }),
+  getAppSettings: (signal?: AbortSignal) => requestJson<AppSettings>(coreUrl('/settings/app'), { signal }),
   updateAppSettings: (payload: Partial<AppSettings>) =>
-    requestJson<AppSettings>('/settings/app', {
+    requestJson<AppSettings>(coreUrl('/settings/app'), {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
   // Stats
-  getStats: (signal?: AbortSignal) => requestJson<StatsSnapshot>('/stats', { signal }),
-  resetStats: () => requestJson<{ status: string }>('/stats', { method: 'DELETE' }),
+  getStats: (signal?: AbortSignal) => requestJson<StatsSnapshot>(coreUrl('/stats'), { signal }),
+  resetStats: () => requestJson<{ status: string }>(coreUrl('/stats'), { method: 'DELETE' }),
 
   // Simulator
-  getSimulatorStatus: (signal?: AbortSignal) => requestJson<SimulatorStatus>('/simulator/status', { signal }),
+  getSimulatorStatus: (signal?: AbortSignal) =>
+    requestJson<SimulatorStatus>(snmpUrl('/simulator/status'), { signal }),
   startSimulator: (port: number, community: string) =>
-    requestJson<SimulatorActionResponse>('/simulator/start', {
+    requestJson<SimulatorActionResponse>(snmpUrl('/simulator/start'), {
       method: 'POST',
       body: JSON.stringify({ port, community }),
     }),
-  stopSimulator: () => requestJson<SimulatorActionResponse>('/simulator/stop', { method: 'POST' }),
-  restartSimulator: () => requestJson<SimulatorActionResponse>('/simulator/restart', { method: 'POST' }),
-  getSimulatorData: (signal?: AbortSignal) => requestJson<Record<string, unknown>>('/simulator/data', { signal }),
+  stopSimulator: () => requestJson<SimulatorActionResponse>(snmpUrl('/simulator/stop'), { method: 'POST' }),
+  restartSimulator: () => requestJson<SimulatorActionResponse>(snmpUrl('/simulator/restart'), { method: 'POST' }),
+  getSimulatorData: (signal?: AbortSignal) =>
+    requestJson<Record<string, unknown>>(snmpUrl('/simulator/data'), { signal }),
   saveSimulatorData: (data: Record<string, unknown>) =>
-    requestJson<SaveSimulatorDataResponse>('/simulator/data', {
+    requestJson<SaveSimulatorDataResponse>(snmpUrl('/simulator/data'), {
       method: 'POST',
       body: JSON.stringify(data),
     }),
   getSimulatorLogs: (limit = 200, signal?: AbortSignal) =>
     requestJson<{ items?: SimulatorLogEntry[]; logs?: SimulatorLogEntry[]; count?: number }>(
-      `/simulator/logs?limit=${limit}`,
+      snmpUrl(`/simulator/logs?limit=${limit}`),
       { signal }
     ),
-  clearSimulatorLogs: () => requestJson<{ status: string }>('/simulator/logs', { method: 'DELETE' }),
+  clearSimulatorLogs: () => requestJson<{ status: string }>(snmpUrl('/simulator/logs'), { method: 'DELETE' }),
 
   // Walker
   executeWalk: (payload: WalkExecuteRequest, signal?: AbortSignal) =>
-    requestJson<WalkExecuteResponse>('/walk/execute', {
+    requestJson<WalkExecuteResponse>(snmpUrl('/walk/execute'), {
       method: 'POST',
       body: JSON.stringify(payload),
       signal,
     }),
 
   // Traps
-  getTrapStatus: (signal?: AbortSignal) => requestJson<TrapReceiverStatus>('/traps/status', { signal }),
+  getTrapStatus: (signal?: AbortSignal) => requestJson<TrapReceiverStatus>(snmpUrl('/traps/status'), { signal }),
   startTrapReceiver: (port: number, community: string, resolveMibs: boolean) =>
-    requestJson<TrapActionResponse>('/traps/start', {
+    requestJson<TrapActionResponse>(snmpUrl('/traps/start'), {
       method: 'POST',
       body: JSON.stringify({ port, community, resolve_mibs: resolveMibs }),
     }),
-  stopTrapReceiver: () => requestJson<TrapActionResponse>('/traps/stop', { method: 'POST' }),
+  stopTrapReceiver: () => requestJson<TrapActionResponse>(snmpUrl('/traps/stop'), { method: 'POST' }),
   setTrapResolveMibs: (resolveMibs: boolean) =>
-    requestJson<TrapActionResponse>('/traps/resolve-mibs', {
+    requestJson<TrapActionResponse>(snmpUrl('/traps/resolve-mibs'), {
       method: 'POST',
       body: JSON.stringify({ resolve_mibs: resolveMibs }),
     }),
   listReceivedTraps: (limit = 100, offset = 0, signal?: AbortSignal) =>
     requestJson<{ data?: ReceivedTrapEvent[]; traps?: ReceivedTrapEvent[]; total: number; limit?: number; offset?: number }>(
-      `/traps?limit=${limit}&offset=${offset}`,
+      snmpUrl(`/traps?limit=${limit}&offset=${offset}`),
       { signal }
     ),
-  clearReceivedTraps: () => requestJson<{ status: string }>('/traps', { method: 'DELETE' }),
+  clearReceivedTraps: () => requestJson<{ status: string }>(snmpUrl('/traps'), { method: 'DELETE' }),
   deleteReceivedTrap: (eventId: number) =>
-    requestJson<{ status: string }>(`/traps/${eventId}`, { method: 'DELETE' }),
+    requestJson<{ status: string }>(snmpUrl(`/traps/${eventId}`), { method: 'DELETE' }),
   sendTrap: (
     payload: {
       target: string;
@@ -284,7 +360,7 @@ export const api = {
     asInform = false
   ) =>
     requestJson<SendNotificationResponse>(
-      asInform ? '/traps/send-inform' : '/traps/send',
+      snmpUrl(asInform ? '/traps/send-inform' : '/traps/send'),
       { method: 'POST', body: JSON.stringify(payload) }
     ),
   replayTrap: (
@@ -297,7 +373,7 @@ export const api = {
       retries?: number | null;
     }
   ) =>
-    requestJson<{ status: string; message?: string }>(`/traps/replay/${eventId}`, {
+    requestJson<{ status: string; message?: string }>(snmpUrl(`/traps/replay/${eventId}`), {
       method: 'POST',
       body: JSON.stringify(override || {}),
     }),
@@ -307,7 +383,7 @@ export const api = {
     source_host?: string | null;
     source_port?: number | null;
   }) =>
-    requestJson<DecodeTrapResponse>('/traps/decode', {
+    requestJson<DecodeTrapResponse>(snmpUrl('/traps/decode'), {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -317,14 +393,14 @@ export const api = {
     requestJson<{
       modules: Array<{ name: string; objects: number; notifications: number }>;
       active_bundle_id?: number | null;
-    }>('/mibs/browse/modules', { signal }),
+    }>(mibUrl('/mibs/browse/modules'), { signal }),
   getModuleTree: (moduleName?: string, typeFilter?: string, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     if (moduleName) params.set('module', moduleName);
     if (typeFilter) params.set('type_filter', typeFilter);
     const qs = params.toString();
     return requestJson<{ modules: MibModuleTreeGroup[]; count: number }>(
-      `/mibs/browse/tree/module${qs ? `?${qs}` : ''}`,
+      mibUrl(`/mibs/browse/tree/module${qs ? `?${qs}` : ''}`),
       { signal }
     );
   },
@@ -333,7 +409,7 @@ export const api = {
     if (moduleName) params.set('module', moduleName);
     if (typeFilter) params.set('type_filter', typeFilter);
     return requestJson<{ root: MibNodeRecord | null; children: MibNodeRecord[]; total_descendants: number }>(
-      `/mibs/browse/tree/oid?${params.toString()}`,
+      mibUrl(`/mibs/browse/tree/oid?${params.toString()}`),
       { signal }
     );
   },
@@ -342,7 +418,7 @@ export const api = {
     if (moduleName) params.set('module', moduleName);
     if (typeFilter) params.set('type_filter', typeFilter);
     return requestJson<{ results: MibNodeRecord[]; count: number }>(
-      `/mibs/browse/search?${params.toString()}`,
+      mibUrl(`/mibs/browse/search?${params.toString()}`),
       { signal }
     );
   },
@@ -359,28 +435,29 @@ export const api = {
         syntax: string;
         input_type: string;
       }>;
-    }>(`/mibs/browse/node/${encodeURIComponent(oid)}${qs}`, { signal });
+    }>(mibUrl(`/mibs/browse/node/${encodeURIComponent(oid)}${qs}`), { signal });
   },
 
   // MIB Manager & Bundles
-  getBundleSummary: (signal?: AbortSignal) => requestJson<MibBundleSummaryResponse>('/mibs/bundle-summary', { signal }),
-  getMibStatus: (signal?: AbortSignal) => requestJson<MibStatusResponse>('/mibs/status', { signal }),
-  getTrapCatalog: (signal?: AbortSignal) => requestJson<{ traps: TrapCatalogItem[] }>('/mibs/traps', { signal }),
+  getBundleSummary: (signal?: AbortSignal) =>
+    requestJson<MibBundleSummaryResponse>(mibUrl('/mibs/bundle-summary'), { signal }),
+  getMibStatus: (signal?: AbortSignal) => requestJson<MibStatusResponse>(mibUrl('/mibs/status'), { signal }),
+  getTrapCatalog: (signal?: AbortSignal) => requestJson<{ traps: TrapCatalogItem[] }>(mibUrl('/mibs/traps'), { signal }),
   searchObjects: (search = '', limit = 50, signal?: AbortSignal) =>
     requestJson<{ objects: MibObjectSearchItem[] }>(
-      `/mibs/objects?search=${encodeURIComponent(search)}&limit=${limit}`,
+      mibUrl(`/mibs/objects?search=${encodeURIComponent(search)}&limit=${limit}`),
       { signal }
     ),
   resolveOid: (oid: string, mode: 'numeric' | 'symbolic' = 'numeric', signal?: AbortSignal) =>
     requestJson<{ resolved: boolean; output: string; input: string }>(
-      `/mibs/resolve?oid=${encodeURIComponent(oid)}&mode=${mode}`,
+      mibUrl(`/mibs/resolve?oid=${encodeURIComponent(oid)}&mode=${mode}`),
       { signal }
     ),
   validateMibBatch: (files: File[], sourceGroup: string, signal?: AbortSignal) => {
     const fd = new FormData();
     files.forEach((f) => fd.append('files', f));
     fd.append('source_group', sourceGroup || 'common');
-    return requestJson<ValidateBatchResponse>('/mibs/validate-batch', {
+    return requestJson<ValidateBatchResponse>(mibUrl('/mibs/validate-batch'), {
       method: 'POST',
       body: fd,
       signal,
@@ -397,25 +474,25 @@ export const api = {
     if (opts.compileTargets) {
       fd.append('compile_targets', JSON.stringify(opts.compileTargets));
     }
-    return requestJson<UploadMibsResponse>('/mibs/upload', {
+    return requestJson<UploadMibsResponse>(mibUrl('/mibs/upload'), {
       method: 'POST',
       body: fd,
     });
   },
-  reloadMibs: () => requestJson<ReloadMibsResponse>('/mibs/reload', { method: 'POST' }),
+  reloadMibs: () => requestJson<ReloadMibsResponse>(mibUrl('/mibs/reload'), { method: 'POST' }),
   deleteMibBatch: (paths: string[]) =>
-    requestJson<DeleteMibBatchResponse>('/mibs/delete-batch', {
+    requestJson<DeleteMibBatchResponse>(mibUrl('/mibs/delete-batch'), {
       method: 'POST',
       body: JSON.stringify({ paths }),
     }),
-  downloadMibSources: (paths: string[]) => requestBlob('/mibs/download', { paths }),
+  downloadMibSources: (paths: string[]) => requestBlob(mibUrl('/mibs/download'), { paths }),
   exportMibCatalog: (payload: {
     format: 'json' | 'csv';
     export_type?: string;
     modules?: string[];
     notifications?: string[];
     source_groups?: string[];
-  }) => requestBlob('/mibs/export', payload),
+  }) => requestBlob(mibUrl('/mibs/export'), payload),
 
   listBundles: (signal?: AbortSignal) =>
     requestJson<{
@@ -423,13 +500,13 @@ export const api = {
       active_bundle_id: number | null;
       previous_active_bundle_id: number | null;
       recompile_recommended?: boolean;
-    }>('/bundles', { signal }),
+    }>(mibUrl('/bundles'), { signal }),
   diffBundle: (bundleId: number, against?: number | null, signal?: AbortSignal) => {
     const qs = against != null ? `?against=${against}` : '';
-    return requestJson<BundleDiffResponse>(`/bundles/${bundleId}/diff${qs}`, { signal });
+    return requestJson<BundleDiffResponse>(mibUrl(`/bundles/${bundleId}/diff${qs}`), { signal });
   },
   activateBundle: (bundleId: number) =>
-    requestJson<{ status?: string; active_bundle_id?: number }>(`/bundles/${bundleId}/activate`, {
+    requestJson<{ status?: string; active_bundle_id?: number }>(mibUrl(`/bundles/${bundleId}/activate`), {
       method: 'POST',
     }),
 };
