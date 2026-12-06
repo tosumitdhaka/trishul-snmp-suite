@@ -48,13 +48,61 @@ export const StatusLabel: React.FC<{
   };
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[11px] font-mono font-semibold border rounded-[4px] whitespace-nowrap shrink-0 ${styles[tone]}`}
+      className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-[10px] leading-4 font-mono font-semibold uppercase tracking-[0.04em] border rounded-[4px] whitespace-nowrap shrink-0 ${styles[tone]}`}
     >
       {liveDot && <span className={`w-1.5 h-1.5 rounded-full ${dotColors[tone]}`} aria-hidden="true" />}
       {label}
     </span>
   );
 };
+
+export const SwitchToggle: React.FC<{
+  id?: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
+  ariaLabel?: string;
+  ariaLabelledBy?: string;
+  ariaDescribedBy?: string;
+  className?: string;
+}> = ({
+  id,
+  checked,
+  onChange,
+  disabled = false,
+  ariaLabel,
+  ariaLabelledBy,
+  ariaDescribedBy,
+  className = '',
+}) => (
+  <button
+    id={id}
+    type="button"
+    role="switch"
+    aria-checked={checked}
+    aria-label={ariaLabel}
+    aria-labelledby={ariaLabelledBy}
+    aria-describedby={ariaDescribedBy}
+    disabled={disabled}
+    onClick={() => {
+      if (!disabled) onChange(!checked);
+    }}
+    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+      checked
+        ? 'bg-[var(--tui-brand)] border-[var(--tui-brand-strong)]'
+        : 'bg-[var(--tui-bg-muted)] border-[var(--tui-border-control)]'
+    } ${className}`}
+  >
+    <span
+      aria-hidden="true"
+      className={`pointer-events-none inline-block h-3.5 w-3.5 rounded-full shadow-xs transition-transform ${
+        checked
+          ? 'translate-x-[18px] bg-[var(--on-accent)]'
+          : 'translate-x-[2px] bg-[var(--tui-ink-muted)]'
+      }`}
+    />
+  </button>
+);
 
 export const SecretInput: React.FC<{
   id?: string;
