@@ -1,15 +1,31 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 pytestmark = pytest.mark.unit
 
 
+def _seed_bundle_set(session_factory, bundle_id: int) -> None:
+    from app.models import BundleSet
+
+    with session_factory() as session:
+        session.add(
+            BundleSet(
+                id=bundle_id,
+                bundle_key=f"test-bundle-{bundle_id}",
+                label=f"Test Bundle {bundle_id}",
+                storage_path=f"/tmp/test-bundle-{bundle_id}",
+            )
+        )
+        session.commit()
+
+
 def test_record_event_validates_inputs_and_persists_normalized_payloads(isolated_db):
     from app.services.history import EventHistoryService, EventHistoryServiceError
 
+    _seed_bundle_set(isolated_db["session_factory"], 7)
     service = EventHistoryService(isolated_db["settings"])
 
     with pytest.raises(EventHistoryServiceError, match="direction must be one of"):
@@ -54,6 +70,8 @@ def test_record_event_validates_inputs_and_persists_normalized_payloads(isolated
 def test_list_get_and_clear_events_cover_filters_search_and_paging(isolated_db):
     from app.services.history import EventHistoryService, EventHistoryServiceError
 
+    _seed_bundle_set(isolated_db["session_factory"], 1)
+    _seed_bundle_set(isolated_db["session_factory"], 2)
     service = EventHistoryService(isolated_db["settings"])
     first_time = datetime(2026, 5, 13, 6, 0, tzinfo=timezone.utc)
     second_time = datetime(2026, 5, 13, 7, 0, tzinfo=timezone.utc)
@@ -83,6 +101,8 @@ def test_list_get_and_clear_events_cover_filters_search_and_paging(isolated_db):
         payload_hex="cafe",
         recorded_at=second_time,
     )
+
+    assert service.count_by_direction() == {"received": 1, "sent": 1, "decoded": 0}
 
     filtered = service.list_events(
         direction="received",
@@ -124,3 +144,34 @@ def test_list_get_and_clear_events_cover_filters_search_and_paging(isolated_db):
 
     with pytest.raises(EventHistoryServiceError, match="does not exist"):
         service.get_event(first["event_id"])
+
+
+def test_prune_old_events_keeps_newest_and_updates_fts(isolated_db):
+    from app.services.history import EventHistoryService, EventHistoryServiceError
+
+    service = EventHistoryService(isolated_db["settings"])
+    base_time = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+
+    ids: list[int] = []
+    for idx in range(5):
+        row = service.record_event(
+            direction="received",
+            pdu_type="trap",
+            event={"varbinds": [], "marker": f"event-marker-{idx}"},
+            recorded_at=base_time + timedelta(minutes=idx),
+        )
+        ids.append(row["event_id"])
+
+    assert service.count_by_direction()["received"] == 5
+
+    pruned = service.prune_old_events(2)
+    assert pruned == 3
+
+    remaining = service.list_events(limit=10)
+    assert remaining["total"] == 2
+    assert [item["id"] for item in remaining["items"]] == [ids[4], ids[3]]
+    assert service.list_events(q="event-marker-0")["total"] == 0
+    assert service.list_events(q="event-marker-4")["total"] == 1
+
+    with pytest.raises(EventHistoryServiceError, match="max_rows cannot be negative"):
+        service.prune_old_events(-1)

@@ -14,7 +14,7 @@ def _login(settings_module, *, username: str = "admin", password: str = "admin12
     )
 
 
-def test_settings_routes_manage_session_and_app_preferences(isolated_db):
+def test_settings_routes_manage_session_and_app_preferences(isolated_db, monkeypatch):
     from app.api.routes import settings as settings_module
 
     del isolated_db
@@ -30,6 +30,7 @@ def test_settings_routes_manage_session_and_app_preferences(isolated_db):
 
     default_settings = asyncio.run(settings_module.get_settings_app(x_auth_token=token))
     assert default_settings["session_timeout"] == 3600
+    assert default_settings["mib_permissive_mode"] is False
     assert default_settings["mib_remote_sources"] == []
 
     updated_settings = asyncio.run(
@@ -39,6 +40,7 @@ def test_settings_routes_manage_session_and_app_preferences(isolated_db):
                 auto_start_trap_receiver=True,
                 session_timeout=7200,
                 mib_auto_fetch=True,
+                mib_permissive_mode=True,
                 mib_remote_sources=["https://example.invalid/@mib@"],
             ),
             x_auth_token=token,
@@ -48,6 +50,7 @@ def test_settings_routes_manage_session_and_app_preferences(isolated_db):
     assert updated_settings["auto_start_simulator"] is True
     assert updated_settings["auto_start_trap_receiver"] is True
     assert updated_settings["mib_auto_fetch"] is True
+    assert updated_settings["mib_permissive_mode"] is True
     assert updated_settings["mib_remote_sources"] == ["https://example.invalid/@mib@"]
     # Nothing is running yet, but both autostart flags are now on -> restart needed.
     assert updated_settings["restart_required"] is True
@@ -67,7 +70,16 @@ def test_settings_routes_manage_session_and_app_preferences(isolated_db):
     )
     assert settled_settings["restart_required"] is False
 
-    assert settings_module.logout(x_auth_token=token) == {"status": "logged_out"}
+    closed_tokens: list[str] = []
+
+    async def fake_close_sessions(tok: str, *, reason: str = "Logged out") -> None:
+        del reason
+        closed_tokens.append(tok)
+
+    monkeypatch.setattr(settings_module.ws_manager, "close_sessions_for_token", fake_close_sessions)
+
+    assert asyncio.run(settings_module.logout(x_auth_token=token)) == {"status": "logged_out"}
+    assert closed_tokens == [token]
 
     with pytest.raises(HTTPException) as excinfo:
         settings_module.check_session(x_auth_token=token)
@@ -206,6 +218,23 @@ def test_update_settings_app_rejects_invalid_remote_sources(isolated_db):
     assert excinfo.value.status_code == 400
     assert "http(s)" in str(excinfo.value.detail)
 
+    # SSRF target (loopback / cloud metadata).
+    for ssrf_url in (
+        "http://127.0.0.1:8080/@mib@",
+        "http://169.254.169.254/latest/@mib@",
+        "http://localhost/mibs/@mib@",
+    ):
+        with pytest.raises(HTTPException) as excinfo:
+            asyncio.run(
+                settings_module.update_settings_app(
+                    settings_module.SettingsBody(
+                        mib_remote_sources=[ssrf_url],
+                    ),
+                    x_auth_token=token,
+                )
+            )
+        assert excinfo.value.status_code == 400
+
     # Nothing was persisted by the failed attempts — sources AND the other
     # settings (autostart flags, session_timeout, auto-fetch) stay at defaults.
     unchanged = asyncio.run(settings_module.get_settings_app(x_auth_token=token))
@@ -322,7 +351,7 @@ def test_session_routes_translate_service_errors(monkeypatch):
     assert excinfo.value.detail == "login denied"
 
     with pytest.raises(HTTPException) as excinfo:
-        settings_module.logout(x_auth_token="demo-token")
+        asyncio.run(settings_module.logout(x_auth_token="demo-token"))
     assert excinfo.value.status_code == 403
     assert excinfo.value.detail == "logout denied"
 

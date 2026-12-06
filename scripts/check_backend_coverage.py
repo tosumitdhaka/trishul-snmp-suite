@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -248,6 +249,9 @@ def _format_evaluation_lines(evaluation: CoverageEvaluation) -> list[str]:
 
 
 def _pytest_executable() -> str:
+    sibling_pytest = Path(sys.executable).with_name("pytest")
+    if sibling_pytest.exists():
+        return str(sibling_pytest)
     pytest_executable = ROOT_DIR / ".venv" / "bin" / "pytest"
     if pytest_executable.exists():
         return str(pytest_executable)

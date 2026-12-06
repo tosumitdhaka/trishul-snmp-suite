@@ -475,3 +475,111 @@ def test_compile_bundle_serializes_concurrent_compiles(isolated_db, monkeypatch)
 
     assert all(item is None for item in outcomes)
     assert state["max_active"] == 1
+
+
+def test_compile_bundle_cleans_up_bundle_dir_and_marks_failed_on_error(isolated_db, monkeypatch):
+    from pathlib import Path
+    from sqlalchemy import select
+    from trishul_smi import MibCompiler
+
+    from app.models import CompileRun
+    from app.services.bundles import BundleCompileRequest, BundleService, BundleServiceError
+
+    service = BundleService(isolated_db["settings"])
+
+    async def exploding_compile(self, *names, **kwargs):
+        del self, names, kwargs
+        raise RuntimeError("unexpected compiler crash")
+
+    monkeypatch.setattr(MibCompiler, "compile", exploding_compile)
+
+    with pytest.raises(BundleServiceError, match="unexpected compiler crash"):
+        service.compile_bundle(BundleCompileRequest(mib_names=["SNMPv2-MIB"]))
+
+    with isolated_db["session_factory"]() as session:
+        run = session.scalars(select(CompileRun).order_by(CompileRun.id.desc())).first()
+        assert run is not None
+        assert run.status == "failed"
+        assert "unexpected compiler crash" in (run.error_text or "")
+        assert run.output_dir is not None
+        assert not Path(run.output_dir).exists()
+
+
+_NON_STRICT_ENUM_MIB = """
+VENDOR-WIFI-PERMISSIVE-MIB DEFINITIONS ::= BEGIN
+
+IMPORTS
+    MODULE-IDENTITY, OBJECT-TYPE, enterprises
+        FROM SNMPv2-SMI;
+
+vendorWifiPermissiveMIB MODULE-IDENTITY
+    LAST-UPDATED "202612060000Z"
+    ORGANIZATION "Test Vendor"
+    CONTACT-INFO "mib@example.invalid"
+    DESCRIPTION "Vendor MIB with uppercase enum labels and trailing comma."
+    ::= { enterprises 99998 }
+
+vendorWifiAuthMode OBJECT-TYPE
+    SYNTAX INTEGER { WPA2Personal(1), WPA3Personal(3), }
+    MAX-ACCESS read-only
+    STATUS current
+    DESCRIPTION "WiFi authentication mode."
+    ::= { vendorWifiPermissiveMIB 1 }
+
+END
+""".strip() + "\n"
+
+
+def test_compile_bundle_strict_rejects_and_permissive_compiles_vendor_enum_mib(isolated_db):
+    import json
+
+    from app.services.app_settings import AppSettingsService
+    from app.services.bundles import BundleCompileRequest, BundleService, BundleServiceError
+
+    settings = isolated_db["settings"]
+    source_dir = settings.data_dir / "mibs" / "vendor"
+    source_dir.mkdir(parents=True, exist_ok=True)
+    mib_path = source_dir / "VENDOR-WIFI-PERMISSIVE-MIB.mib"
+    mib_path.write_text(_NON_STRICT_ENUM_MIB)
+
+    service = BundleService(settings)
+    mib_dirs = [str(source_dir), str(settings.bundled_mibs_dir)]
+
+    # Default setting is strict (permissive=False): rejects uppercase enum labels.
+    with pytest.raises(BundleServiceError, match="Failed to parse MIB"):
+        service.compile_bundle(
+            BundleCompileRequest(
+                mib_names=["VENDOR-WIFI-PERMISSIVE-MIB"],
+                mib_dirs=mib_dirs,
+                permissive=False,
+            )
+        )
+
+    # Explicit permissive=True compiles and preserves enum labels & values.
+    permissive_result = service.compile_bundle(
+        BundleCompileRequest(
+            mib_names=["VENDOR-WIFI-PERMISSIVE-MIB"],
+            mib_dirs=mib_dirs,
+            permissive=True,
+        )
+    )
+    assert permissive_result["compile_run"]["status"] == "succeeded"
+    assert "VENDOR-WIFI-PERMISSIVE-MIB" in permissive_result["warnings"]
+    assert len(permissive_result["warnings"]["VENDOR-WIFI-PERMISSIVE-MIB"]) >= 2
+
+    compiled_json = Path(permissive_result["bundle"]["storage_path"]) / "VENDOR-WIFI-PERMISSIVE-MIB.json"
+    compiled_data = json.loads(compiled_json.read_text())
+    auth_obj = compiled_data["objects"]["vendorWifiAuthMode"]
+    assert auth_obj["enums"] == {"WPA2Personal": 1, "WPA3Personal": 3}
+
+    # Persisted app setting mib_permissive_mode=True is honored when request.permissive is omitted.
+    AppSettingsService(settings).update_settings({"mib_permissive_mode": True})
+    setting_result = service.compile_bundle(
+        BundleCompileRequest(
+            mib_names=["VENDOR-WIFI-PERMISSIVE-MIB"],
+            mib_dirs=mib_dirs,
+        )
+    )
+    assert setting_result["compile_run"]["status"] == "succeeded"
+    detail = service.get_bundle(setting_result["bundle"]["id"])
+    assert detail["compile_runs"][0]["command"]["permissive"] is True

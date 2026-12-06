@@ -5,13 +5,27 @@ import pytest
 pytestmark = pytest.mark.contract
 
 
+def _collect_route_paths(routes, prefix: str = "") -> set[str]:
+    paths: set[str] = set()
+    for route in routes:
+        path = getattr(route, "path", None)
+        if isinstance(path, str):
+            paths.add(prefix + path)
+        original_router = getattr(route, "original_router", None)
+        if original_router is not None:
+            include_context = getattr(route, "include_context", None)
+            sub_prefix = prefix + (getattr(include_context, "prefix", "") or "")
+            paths.update(_collect_route_paths(original_router.routes, sub_prefix))
+    return paths
+
+
 def test_create_app_registers_current_api_routes(isolated_db):
     from app.main import create_app
 
     del isolated_db
 
     route_paths = {
-        route.path for route in create_app().routes if route.path.startswith("/api")
+        path for path in _collect_route_paths(create_app().routes) if path.startswith("/api")
     }
     assert {
         "/api/meta",

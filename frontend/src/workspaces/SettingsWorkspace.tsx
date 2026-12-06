@@ -11,6 +11,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { useWorkbench } from '../context/WorkbenchContext';
+import { telemetryStore } from '../context/telemetryStore';
 import { api } from '../lib/api';
 import {
   downloadTextFile,
@@ -20,7 +21,7 @@ import {
 import { SecretInput, StatusLabel } from '../components/UiPrimitives';
 
 export const SettingsWorkspace: React.FC = () => {
-  const { meta, username, notify, confirm, refreshLiveState, invalidateLocalSession, stats } =
+  const { meta, username, notify, confirm, refreshLiveState, invalidateLocalSession } =
     useWorkbench();
 
   // Credentials form
@@ -37,6 +38,7 @@ export const SettingsWorkspace: React.FC = () => {
   const [autoStartTrapReceiver, setAutoStartTrapReceiver] = useState(false);
   const [sessionTimeoutSec, setSessionTimeoutSec] = useState(86400);
   const [mibAutoFetch, setMibAutoFetch] = useState(false);
+  const [mibPermissiveMode, setMibPermissiveMode] = useState(false);
   const [remoteSourcesText, setRemoteSourcesText] = useState('');
   const [restartRequired, setRestartRequired] = useState(false);
   const [resettingStats, setResettingStats] = useState(false);
@@ -51,6 +53,7 @@ export const SettingsWorkspace: React.FC = () => {
       setAutoStartTrapReceiver(Boolean(cfg.auto_start_trap_receiver));
       setSessionTimeoutSec(Number(cfg.session_timeout || 86400));
       setMibAutoFetch(Boolean(cfg.mib_auto_fetch));
+      setMibPermissiveMode(Boolean(cfg.mib_permissive_mode));
       setRemoteSourcesText((cfg.mib_remote_sources || []).join('\n'));
       setRestartRequired(Boolean(cfg.restart_required));
     } catch (err) {
@@ -137,12 +140,14 @@ export const SettingsWorkspace: React.FC = () => {
         auto_start_trap_receiver: autoStartTrapReceiver,
         session_timeout: Math.round(sessionTimeoutSec),
         mib_auto_fetch: mibAutoFetch,
+        mib_permissive_mode: mibPermissiveMode,
         mib_remote_sources: sources,
       });
       setAutoStartSimulator(Boolean(updated.auto_start_simulator));
       setAutoStartTrapReceiver(Boolean(updated.auto_start_trap_receiver));
       setSessionTimeoutSec(Number(updated.session_timeout || 86400));
       setMibAutoFetch(Boolean(updated.mib_auto_fetch));
+      setMibPermissiveMode(Boolean(updated.mib_permissive_mode));
       setRemoteSourcesText((updated.mib_remote_sources || []).join('\n'));
       setRestartRequired(Boolean(updated.restart_required));
       notify(
@@ -161,7 +166,7 @@ export const SettingsWorkspace: React.FC = () => {
   const handleExportStats = async () => {
     setExportingStats(true);
     try {
-      const latest = stats || (await api.getStats());
+      const latest = telemetryStore.getSnapshot().stats || (await api.getStats());
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
       downloadTextFile(
         `trishul-stats-${stamp}.json`,
@@ -323,6 +328,24 @@ export const SettingsWorkspace: React.FC = () => {
                   type="checkbox"
                   checked={mibAutoFetch}
                   onChange={(e) => setMibAutoFetch(e.target.checked)}
+                  className="mt-0.5 accent-[var(--tui-brand)]"
+                />
+              </label>
+
+              <label className="flex items-start justify-between gap-4 cursor-pointer pt-3 border-t border-[var(--tui-border-subtle)]">
+                <div>
+                  <div className="text-xs font-medium text-[var(--tui-ink-primary)]">
+                    Permissive MIB Validation
+                  </div>
+                  <div className="text-[11px] text-[var(--tui-ink-muted)]">
+                    Accept non-strict vendor MIB enum labels and trailing commas as warnings;
+                    disable for strict SMIv2.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={mibPermissiveMode}
+                  onChange={(e) => setMibPermissiveMode(e.target.checked)}
                   className="mt-0.5 accent-[var(--tui-brand)]"
                 />
               </label>
@@ -541,10 +564,7 @@ export const SettingsWorkspace: React.FC = () => {
             </p>
             <div className="text-[11px] font-mono text-[var(--tui-ink-muted)] pt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
               {meta?.author && <span>Author: {meta.author} ·</span>}
-              <span>Shared Session &amp; Backend Contract ·</span>
-              <a href="/" className="text-[var(--tui-brand-ink)] hover:underline">
-                Switch to Classic UI
-              </a>
+              <span>Shared Session &amp; Backend Contract</span>
             </div>
           </div>
         </section>

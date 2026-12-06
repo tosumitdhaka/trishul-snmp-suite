@@ -10,6 +10,7 @@ import {
 } from '../lib/api';
 import { toggleSimulatorService, toggleTrapReceiverService } from '../lib/serviceActions';
 import { appendBatchedSimulatorLog, normalizeSimulatorLog } from '../lib/workbench';
+import { telemetryStore, type WsStatus } from './telemetryStore';
 import type {
   AppMeta,
   MibSummary,
@@ -25,7 +26,7 @@ import type {
 } from '../types/api';
 
 export type ThemeMode = 'light' | 'dark';
-export type WsStatus = 'connecting' | 'online' | 'offline';
+export type { WsStatus };
 
 export interface ToastItem {
   id: number;
@@ -67,21 +68,17 @@ interface WorkbenchContextValue {
   paletteOpen: boolean;
   setPaletteOpen: React.Dispatch<React.SetStateAction<boolean>>;
 
-  // Realtime telemetry
-  wsStatus: WsStatus;
-  simulatorStatus: SimulatorStatus | null;
-  trapStatus: TrapReceiverStatus | null;
+  // Catalog & telemetry actions (live telemetry slices live in telemetryStore)
   mibSummary: MibSummary | null;
   mibRefreshVersion: number;
-  stats: StatsSnapshot | null;
-  simulatorLogs: SimulatorLogEntry[];
-  recentTraps: ReceivedTrapEvent[];
   trapsPaused: boolean;
   setTrapsPaused: React.Dispatch<React.SetStateAction<boolean>>;
   refreshLiveState: () => Promise<void>;
   mergeMibSummary: (partial: Partial<MibSummary>) => void;
   clearLocalSimulatorLogs: () => void;
-  setRecentTraps: React.Dispatch<React.SetStateAction<ReceivedTrapEvent[]>>;
+  setRecentTraps: (
+    next: ReceivedTrapEvent[] | ((prev: ReceivedTrapEvent[]) => ReceivedTrapEvent[])
+  ) => void;
   toggleSimulator: (override?: { port?: number; community?: string }) => Promise<SimulatorActionResponse>;
   toggleTrapReceiver: (override?: {
     port?: number;
@@ -161,55 +158,108 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [handoff, setHandoff] = useState<WorkbenchHandoff | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
-  const [wsStatus, setWsStatus] = useState<WsStatus>('connecting');
-  const [simulatorStatus, setSimulatorStatus] = useState<SimulatorStatus | null>(null);
-  const [trapStatus, setTrapStatus] = useState<TrapReceiverStatus | null>(null);
   const [mibSummary, setMibSummary] = useState<MibSummary | null>(null);
   const [mibRefreshVersion, setMibRefreshVersion] = useState(0);
-  const [stats, setStats] = useState<StatsSnapshot | null>(null);
-  const [simulatorLogs, setSimulatorLogs] = useState<SimulatorLogEntry[]>([]);
-  const [recentTraps, setRecentTraps] = useState<ReceivedTrapEvent[]>([]);
   const [trapsPaused, setTrapsPaused] = useState(false);
   const trapsPausedRef = useRef(false);
   trapsPausedRef.current = trapsPaused;
 
+  // Monotonic sequence counters prevent stale REST polls from clobbering newer WS events
+  const liveSeqRef = useRef(0);
+  const domainSeqRef = useRef({
+    simulator: 0,
+    trap: 0,
+    stats: 0,
+    mibs: 0,
+    logs: 0,
+    traps: 0,
+  });
+
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeqRef = useRef(1);
+  const toastTimersRef = useRef<Map<number, number>>(new Map());
+
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  const pendingConfirmRef = useRef<ConfirmState | null>(null);
 
   const clearTelemetryState = useCallback(() => {
-    setSimulatorStatus(null);
-    setTrapStatus(null);
+    const seq = ++liveSeqRef.current;
+    domainSeqRef.current.simulator = seq;
+    domainSeqRef.current.trap = seq;
+    domainSeqRef.current.stats = seq;
+    domainSeqRef.current.mibs = seq;
+    domainSeqRef.current.logs = seq;
+    domainSeqRef.current.traps = seq;
     setMibSummary(null);
-    setStats(null);
-    setSimulatorLogs([]);
-    setRecentTraps([]);
-    setWsStatus('offline');
+    telemetryStore.clearTelemetry();
   }, []);
 
   const notify = useCallback((message: string, tone: ToastItem['tone'] = 'info') => {
     const id = toastSeqRef.current++;
-    setToasts((prev) => [...prev.slice(-3), { id, message, tone }]);
-    window.setTimeout(() => {
+    setToasts((prev) => {
+      const next = [...prev.slice(-3), { id, message, tone }];
+      const keptIds = new Set(next.map((t) => t.id));
+      for (const dropped of prev) {
+        if (!keptIds.has(dropped.id)) {
+          const oldTimer = toastTimersRef.current.get(dropped.id);
+          if (oldTimer !== undefined) {
+            window.clearTimeout(oldTimer);
+            toastTimersRef.current.delete(dropped.id);
+          }
+        }
+      }
+      return next;
+    });
+    const timer = window.setTimeout(() => {
+      toastTimersRef.current.delete(id);
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3600);
+    toastTimersRef.current.set(id, timer);
   }, []);
 
   const dismissToast = useCallback((id: number) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
   const confirm = useCallback((options: ConfirmOptions): Promise<boolean> => {
+    if (pendingConfirmRef.current) {
+      pendingConfirmRef.current.resolve(false);
+      pendingConfirmRef.current = null;
+    }
     return new Promise<boolean>((resolve) => {
-      setConfirmState({ ...options, resolve });
+      const next: ConfirmState = { ...options, resolve };
+      pendingConfirmRef.current = next;
+      setConfirmState(next);
     });
   }, []);
 
   const resolveConfirm = useCallback((result: boolean) => {
-    setConfirmState((current) => {
-      if (current) current.resolve(result);
-      return null;
-    });
+    const current = pendingConfirmRef.current;
+    if (current) {
+      pendingConfirmRef.current = null;
+      current.resolve(result);
+    }
+    setConfirmState(null);
+  }, []);
+
+  // Clean up pending toast timers and confirm promise on unmount
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer);
+      }
+      timers.clear();
+      if (pendingConfirmRef.current) {
+        pendingConfirmRef.current.resolve(false);
+        pendingConfirmRef.current = null;
+      }
+    };
   }, []);
 
   // Sync theme across data-theme (trishul-ui), .dark (Tailwind), colorScheme, and localStorage
@@ -369,6 +419,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, []);
 
   const refreshLiveState = useCallback(async () => {
+    const seq = ++liveSeqRef.current;
     const [simRes, trpRes, stRes, bundleRes, logsRes, trapsRes] = await Promise.allSettled([
       api.getSimulatorStatus(),
       api.getTrapStatus(),
@@ -378,10 +429,20 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       api.listReceivedTraps(100, 0),
     ]);
 
-    if (simRes.status === 'fulfilled') setSimulatorStatus(simRes.value);
-    if (trpRes.status === 'fulfilled') setTrapStatus(trpRes.value);
-    if (stRes.status === 'fulfilled') setStats(stRes.value);
-    if (bundleRes.status === 'fulfilled') {
+    if (simRes.status === 'fulfilled' && seq > domainSeqRef.current.simulator) {
+      domainSeqRef.current.simulator = seq;
+      telemetryStore.setSimulatorStatus(simRes.value);
+    }
+    if (trpRes.status === 'fulfilled' && seq > domainSeqRef.current.trap) {
+      domainSeqRef.current.trap = seq;
+      telemetryStore.setTrapStatus(trpRes.value);
+    }
+    if (stRes.status === 'fulfilled' && seq > domainSeqRef.current.stats) {
+      domainSeqRef.current.stats = seq;
+      telemetryStore.setStats(stRes.value);
+    }
+    if (bundleRes.status === 'fulfilled' && seq > domainSeqRef.current.mibs) {
+      domainSeqRef.current.mibs = seq;
       const summary = bundleRes.value;
       mergeMibSummary({
         active_bundle_id: summary.active_bundle_id,
@@ -391,16 +452,19 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         needs_recompile: summary.recompile_recommended,
       });
     }
-    if (logsRes.status === 'fulfilled') {
+    if (logsRes.status === 'fulfilled' && seq > domainSeqRef.current.logs) {
+      domainSeqRef.current.logs = seq;
       const rawLogs = logsRes.value.items || logsRes.value.logs || [];
-      setSimulatorLogs(rawLogs.map((entry) => normalizeSimulatorLog(entry)));
+      telemetryStore.setSimulatorLogs(rawLogs.map((entry) => normalizeSimulatorLog(entry)));
     }
-    if (trapsRes.status === 'fulfilled') {
-      setRecentTraps(trapsRes.value.data || trapsRes.value.traps || []);
+    if (trapsRes.status === 'fulfilled' && seq > domainSeqRef.current.traps) {
+      domainSeqRef.current.traps = seq;
+      telemetryStore.setRecentTraps(trapsRes.value.data || trapsRes.value.traps || []);
     }
   }, [mergeMibSummary]);
 
-  // Managed WebSocket connection with 5s pong watchdog & exponential backoff (1s -> 30s)
+  // Managed WebSocket connection with 5s pong watchdog, jittered exponential backoff,
+  // online listener, reconnect resync, and offline REST fallback polling
   useEffect(() => {
     if (!authenticated) return;
     let disposed = false;
@@ -408,44 +472,74 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     let reconnectTimer: number | null = null;
     let pingTimer: number | null = null;
     let pongTimer: number | null = null;
+    let offlinePollTimer: number | null = null;
     let reconnectAttempt = 0;
+    let hasConnectedBefore = false;
 
     const clearHeartbeats = () => {
-      if (pingTimer) {
+      if (pingTimer !== null) {
         window.clearInterval(pingTimer);
         pingTimer = null;
       }
-      if (pongTimer) {
+      if (pongTimer !== null) {
         window.clearTimeout(pongTimer);
         pongTimer = null;
       }
+    };
+
+    const stopOfflinePolling = () => {
+      if (offlinePollTimer !== null) {
+        window.clearInterval(offlinePollTimer);
+        offlinePollTimer = null;
+      }
+    };
+
+    const startOfflinePolling = () => {
+      if (disposed || offlinePollTimer !== null) return;
+      offlinePollTimer = window.setInterval(() => {
+        if (!disposed) void refreshLiveState();
+      }, REST_OFFLINE_POLL_MS);
     };
 
     void refreshLiveState();
 
     const connect = () => {
       if (disposed) return;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       const token = getStoredToken();
       if (!token) {
-        setWsStatus('offline');
+        telemetryStore.setWsStatus('offline');
         return;
       }
-      setWsStatus('connecting');
+      telemetryStore.setWsStatus('connecting');
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${proto}//${window.location.host}/api/ws?token=${encodeURIComponent(token)}`);
+      const socket = new WebSocket(
+        `${proto}//${window.location.host}/api/ws?token=${encodeURIComponent(token)}`
+      );
+      ws = socket;
 
-      ws.onopen = () => {
-        if (disposed) return;
+      socket.onopen = () => {
+        if (disposed || ws !== socket) return;
         reconnectAttempt = 0;
-        setWsStatus('online');
+        stopOfflinePolling();
+        telemetryStore.setWsStatus('online');
+        if (hasConnectedBefore) {
+          void refreshLiveState();
+        }
+        hasConnectedBefore = true;
+
+        clearHeartbeats();
         pingTimer = window.setInterval(() => {
-          if (ws && ws.readyState === WebSocket.OPEN) {
+          if (ws === socket && socket.readyState === WebSocket.OPEN) {
             try {
-              ws.send('ping');
-              if (pongTimer) window.clearTimeout(pongTimer);
+              socket.send('ping');
+              if (pongTimer !== null) window.clearTimeout(pongTimer);
               pongTimer = window.setTimeout(() => {
-                if (!disposed && ws && ws.readyState === WebSocket.OPEN) {
-                  ws.close(4000, 'Pong timeout');
+                if (!disposed && ws === socket && socket.readyState === WebSocket.OPEN) {
+                  socket.close(4000, 'Pong timeout');
                 }
               }, WS_PONG_TIMEOUT_MS);
             } catch {
@@ -455,16 +549,16 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }, WS_PING_INTERVAL_MS);
       };
 
-      ws.onmessage = (event) => {
-        if (disposed || typeof event.data !== 'string') return;
+      socket.onmessage = (event) => {
+        if (disposed || ws !== socket || typeof event.data !== 'string') return;
         if (event.data === 'pong') {
-          if (pongTimer) {
+          if (pongTimer !== null) {
             window.clearTimeout(pongTimer);
             pongTimer = null;
           }
           return;
         }
-        if (pongTimer) {
+        if (pongTimer !== null) {
           window.clearTimeout(pongTimer);
           pongTimer = null;
         }
@@ -473,32 +567,54 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           const msg = JSON.parse(event.data) as Record<string, unknown>;
           const type = String(msg.type || '');
           if (type === 'full_state') {
-            if (msg.simulator) setSimulatorStatus(msg.simulator as SimulatorStatus);
-            if (msg.traps) setTrapStatus(msg.traps as TrapReceiverStatus);
-            if (msg.stats) setStats(msg.stats as StatsSnapshot);
+            if (msg.simulator) {
+              domainSeqRef.current.simulator = ++liveSeqRef.current;
+              telemetryStore.setSimulatorStatus(msg.simulator as SimulatorStatus);
+            }
+            if (msg.traps) {
+              domainSeqRef.current.trap = ++liveSeqRef.current;
+              telemetryStore.setTrapStatus(msg.traps as TrapReceiverStatus);
+            }
+            if (msg.stats) {
+              domainSeqRef.current.stats = ++liveSeqRef.current;
+              telemetryStore.setStats(msg.stats as StatsSnapshot);
+            }
             if (msg.mibs) {
+              domainSeqRef.current.mibs = ++liveSeqRef.current;
               mergeMibSummary(msg.mibs as Partial<MibSummary>);
               setMibRefreshVersion((v) => v + 1);
             }
           } else if (type === 'status') {
-            if (msg.simulator) setSimulatorStatus(msg.simulator as SimulatorStatus);
-            if (msg.traps) setTrapStatus(msg.traps as TrapReceiverStatus);
+            if (msg.simulator) {
+              domainSeqRef.current.simulator = ++liveSeqRef.current;
+              telemetryStore.setSimulatorStatus(msg.simulator as SimulatorStatus);
+            }
+            if (msg.traps) {
+              domainSeqRef.current.trap = ++liveSeqRef.current;
+              telemetryStore.setTrapStatus(msg.traps as TrapReceiverStatus);
+            }
           } else if (type === 'stats') {
             const nextStats = (msg.stats || msg.data) as StatsSnapshot | undefined;
-            if (nextStats) setStats(nextStats);
+            if (nextStats) {
+              domainSeqRef.current.stats = ++liveSeqRef.current;
+              telemetryStore.setStats(nextStats);
+            }
           } else if (type === 'mibs') {
             if (msg.mibs) {
+              domainSeqRef.current.mibs = ++liveSeqRef.current;
               mergeMibSummary(msg.mibs as Partial<MibSummary>);
               setMibRefreshVersion((v) => v + 1);
             }
           } else if (type === 'simulator_log' && msg.entry) {
-            setSimulatorLogs((prev) =>
+            domainSeqRef.current.logs = ++liveSeqRef.current;
+            telemetryStore.setSimulatorLogs((prev) =>
               appendBatchedSimulatorLog(prev, msg.entry as Partial<SimulatorLogEntry>)
             );
           } else if (type === 'trap' && msg.trap) {
             if (!trapsPausedRef.current) {
               const incoming = msg.trap as ReceivedTrapEvent;
-              setRecentTraps((prev) => {
+              domainSeqRef.current.traps = ++liveSeqRef.current;
+              telemetryStore.setRecentTraps((prev) => {
                 if (incoming.id != null && prev.some((t) => t.id === incoming.id)) return prev;
                 return [incoming, ...prev].slice(0, 250);
               });
@@ -514,32 +630,58 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       };
 
-      ws.onclose = (ev) => {
+      socket.onclose = (ev) => {
+        if (disposed || ws !== socket) return;
         clearHeartbeats();
-        if (disposed) return;
-        setWsStatus('offline');
+        telemetryStore.setWsStatus('offline');
         if (ev.code === 4001) {
+          stopOfflinePolling();
           clearStoredSession();
           setAuthenticated(false);
           clearTelemetryState();
           return;
         }
-        const delay = Math.min(WS_RECONNECT_MAX_MS, WS_RECONNECT_BASE_MS * Math.pow(2, reconnectAttempt));
+        startOfflinePolling();
+        const expDelay = Math.min(
+          WS_RECONNECT_MAX_MS,
+          WS_RECONNECT_BASE_MS * Math.pow(2, reconnectAttempt)
+        );
+        const jitteredDelay = Math.min(
+          WS_RECONNECT_MAX_MS,
+          Math.round(expDelay * (0.75 + Math.random() * 0.5))
+        );
         reconnectAttempt += 1;
-        reconnectTimer = window.setTimeout(connect, delay);
+        reconnectTimer = window.setTimeout(connect, jitteredDelay);
       };
 
-      ws.onerror = () => {
-        if (!disposed) setWsStatus('offline');
+      socket.onerror = () => {
+        if (disposed || ws !== socket) return;
+        telemetryStore.setWsStatus('offline');
+        startOfflinePolling();
       };
     };
 
+    const onOnline = () => {
+      if (disposed) return;
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        if (reconnectTimer !== null) {
+          window.clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        reconnectAttempt = 0;
+        connect();
+      }
+    };
+
+    window.addEventListener('online', onOnline);
     connect();
 
     return () => {
       disposed = true;
+      window.removeEventListener('online', onOnline);
       clearHeartbeats();
-      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      stopOfflinePolling();
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       if (ws) {
         try {
           ws.close();
@@ -550,38 +692,29 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   }, [authenticated, clearTelemetryState, mergeMibSummary, notify, refreshLiveState]);
 
-  // REST fallback polling while WebSocket is offline
-  useEffect(() => {
-    if (!authenticated || wsStatus !== 'offline') return;
-    const pollId = window.setInterval(() => {
-      void refreshLiveState();
-    }, REST_OFFLINE_POLL_MS);
-    return () => window.clearInterval(pollId);
-  }, [authenticated, refreshLiveState, wsStatus]);
-
   const toggleSimulator = useCallback(
     (override?: { port?: number; community?: string }) =>
       toggleSimulatorService({
-        simulatorStatus,
+        simulatorStatus: telemetryStore.getSnapshot().simulatorStatus,
         port: override?.port,
         community: override?.community,
         notify,
         refreshLiveState,
       }),
-    [notify, refreshLiveState, simulatorStatus]
+    [notify, refreshLiveState]
   );
 
   const toggleTrapReceiver = useCallback(
     (override?: { port?: number; community?: string; resolveMibs?: boolean }) =>
       toggleTrapReceiverService({
-        trapStatus,
+        trapStatus: telemetryStore.getSnapshot().trapStatus,
         port: override?.port,
         community: override?.community,
         resolveMibs: override?.resolveMibs,
         notify,
         refreshLiveState,
       }),
-    [notify, refreshLiveState, trapStatus]
+    [notify, refreshLiveState]
   );
 
   const login = useCallback(async (user: string, pass: string) => {
@@ -608,7 +741,18 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     clearTelemetryState();
   }, [clearTelemetryState]);
 
-  const clearLocalSimulatorLogs = useCallback(() => setSimulatorLogs([]), []);
+  const clearLocalSimulatorLogs = useCallback(() => {
+    domainSeqRef.current.logs = ++liveSeqRef.current;
+    telemetryStore.setSimulatorLogs([]);
+  }, []);
+
+  const setRecentTraps = useCallback(
+    (next: ReceivedTrapEvent[] | ((prev: ReceivedTrapEvent[]) => ReceivedTrapEvent[])) => {
+      domainSeqRef.current.traps = ++liveSeqRef.current;
+      telemetryStore.setRecentTraps(next);
+    },
+    []
+  );
 
   const value = useMemo<WorkbenchContextValue>(
     () => ({
@@ -627,14 +771,8 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       clearHandoff,
       paletteOpen,
       setPaletteOpen,
-      wsStatus,
-      simulatorStatus,
-      trapStatus,
       mibSummary,
       mibRefreshVersion,
-      stats,
-      simulatorLogs,
-      recentTraps,
       trapsPaused,
       setTrapsPaused,
       refreshLiveState,
@@ -665,18 +803,13 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       handoff,
       clearHandoff,
       paletteOpen,
-      wsStatus,
-      simulatorStatus,
-      trapStatus,
       mibSummary,
       mibRefreshVersion,
-      stats,
-      simulatorLogs,
-      recentTraps,
       trapsPaused,
       refreshLiveState,
       mergeMibSummary,
       clearLocalSimulatorLogs,
+      setRecentTraps,
       toggleSimulator,
       toggleTrapReceiver,
       toasts,

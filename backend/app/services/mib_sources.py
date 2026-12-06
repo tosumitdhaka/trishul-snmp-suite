@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,11 @@ MANAGED_UPLOAD_SOURCE_KINDS = {"uploaded", "auto-fetched"}
 _MIB_DEFINITIONS_RE = re.compile(
     r"^\s*([A-Za-z0-9-]+)\s+DEFINITIONS\s*::=\s*BEGIN",
     re.MULTILINE,
+)
+_MIB_COMMENT_RE = re.compile(r"--.*?(?:--|$)", re.MULTILINE)
+_MIB_IMPORTS_BLOCK_RE = re.compile(
+    r"\bIMPORTS\b(.*?;(?:\s+[A-Za-z0-9_,\s-]+\bFROM\s+[A-Za-z0-9-]+\s*;)*)",
+    re.DOTALL,
 )
 _MIB_IMPORT_RE = re.compile(r"\bFROM\s+([A-Za-z0-9-]+)\b")
 _SOURCE_GROUP_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -59,6 +65,7 @@ class ShellMibSourceService:
         self.bundled_mib_names = bundled_mib_names
         self.mib_auto_fetch_key = mib_auto_fetch_key
         self.mib_remote_sources_key = mib_remote_sources_key
+        self._cache_lock = threading.RLock()
         self._source_module_path_cache: dict[str, Path | None] = {}
         self._source_path_cache_warmed = False
         # MGR-05: the upload inventory scan reads every stored file once to
@@ -412,31 +419,32 @@ class ShellMibSourceService:
         # cache generation (status, export, duplicate resolution, warm path
         # cache). Mutations reset the caches, so the entries never go stale
         # across an upload/delete/fetch cycle.
-        if self._source_inventory_cache is not None:
-            return list(self._source_inventory_cache)
-        inventory: list[dict[str, Any]] = []
-        for path in self.iter_source_files(self.upload_dir(), recursive=True):
-            relative_path = self.relative_upload_path(path)
-            if relative_path is None:
-                continue
-            try:
-                text = path.read_text(errors="ignore")
-            except OSError:
-                text = ""
-            imports = self.extract_imported_modules(text)
-            entry = {
-                "path": path,
-                "relative_path": relative_path,
-                "group": self.relative_path_group(relative_path),
-                "mib_name": self.extract_mib_name(path.name, text),
-                # One read per file carries both the declared name and the
-                # IMPORTS list, so downstream consumers never re-read the file.
-                "imports": imports,
-            }
-            inventory.append(entry)
-            self._imports_cache[path.resolve()] = imports
-        self._source_inventory_cache = inventory
-        return list(inventory)
+        with self._cache_lock:
+            if self._source_inventory_cache is not None:
+                return list(self._source_inventory_cache)
+            inventory: list[dict[str, Any]] = []
+            for path in self.iter_source_files(self.upload_dir(), recursive=True):
+                relative_path = self.relative_upload_path(path)
+                if relative_path is None:
+                    continue
+                try:
+                    text = path.read_text(errors="ignore")
+                except OSError:
+                    text = ""
+                imports = self.extract_imported_modules(text)
+                entry = {
+                    "path": path,
+                    "relative_path": relative_path,
+                    "group": self.relative_path_group(relative_path),
+                    "mib_name": self.extract_mib_name(path.name, text),
+                    # One read per file carries both the declared name and the
+                    # IMPORTS list, so downstream consumers never re-read the file.
+                    "imports": imports,
+                }
+                inventory.append(entry)
+                self._imports_cache[path.resolve()] = imports
+            self._source_inventory_cache = inventory
+            return list(inventory)
 
     def imports_for_source(self, source_path: Path | None) -> list[str]:
         """IMPORTS for a source path, read at most once per cache generation.
@@ -450,16 +458,18 @@ class ShellMibSourceService:
             resolved = source_path.resolve()
         except (OSError, RuntimeError):
             resolved = source_path
-        cached = self._imports_cache.get(resolved)
-        if cached is not None:
-            return list(cached)
+        with self._cache_lock:
+            cached = self._imports_cache.get(resolved)
+            if cached is not None:
+                return list(cached)
         try:
             text = source_path.read_text(errors="ignore")
         except OSError:
             imports: list[str] = []
         else:
             imports = self.extract_imported_modules(text)
-        self._imports_cache[resolved] = imports
+        with self._cache_lock:
+            self._imports_cache[resolved] = imports
         return list(imports)
 
     def iter_source_files(self, directory: Path, *, recursive: bool = False) -> list[Path]:
@@ -541,10 +551,11 @@ class ShellMibSourceService:
         # Clear the warmed flag too: _warm_source_path_cache() is a no-op while
         # the flag is set, so leaving it behind would make every post-reset
         # lookup miss against a cache that never repopulates.
-        self._source_path_cache_warmed = False
-        self._source_module_path_cache.clear()
-        self._source_inventory_cache = None
-        self._imports_cache.clear()
+        with self._cache_lock:
+            self._source_path_cache_warmed = False
+            self._source_module_path_cache.clear()
+            self._source_inventory_cache = None
+            self._imports_cache.clear()
 
     def relative_upload_path(self, path: Path) -> str | None:
         try:
@@ -814,9 +825,14 @@ class ShellMibSourceService:
         return Path(filename).name
 
     def extract_imported_modules(self, text: str) -> list[str]:
+        cleaned = _MIB_COMMENT_RE.sub("", text)
+        match = _MIB_IMPORTS_BLOCK_RE.search(cleaned)
+        if match is None:
+            return []
+        imports_section = match.group(1)
         seen: set[str] = set()
         imports: list[str] = []
-        for module_name in _MIB_IMPORT_RE.findall(text):
+        for module_name in _MIB_IMPORT_RE.findall(imports_section):
             normalized = module_name.strip()
             if not normalized or normalized in seen:
                 continue
@@ -851,7 +867,7 @@ class ShellMibSourceService:
         except FileNotFoundError:
             resolved = source_path
         try:
-            relative = resolved.relative_to(self.upload_dir())
+            relative = resolved.relative_to(self.upload_dir().resolve())
             group = self.relative_path_group(relative.as_posix())
             if group == AUTO_FETCHED_UPLOAD_SOURCE_GROUP or group.startswith(
                 f"{AUTO_FETCHED_UPLOAD_SOURCE_GROUP}/"
@@ -861,7 +877,7 @@ class ShellMibSourceService:
         except ValueError:
             pass
         try:
-            resolved.relative_to(self.bundled_mibs_dir())
+            resolved.relative_to(self.bundled_mibs_dir().resolve())
             return "bundled"
         except ValueError:
             return "compiled"
@@ -877,30 +893,38 @@ class ShellMibSourceService:
         """
         if getattr(self, "_source_path_cache_warmed", False):
             return
-        self._source_path_cache_warmed = True
+        with self._cache_lock:
+            if getattr(self, "_source_path_cache_warmed", False):
+                return
 
-        for entry in self.uploaded_source_inventory():
-            path = entry["path"]
-            stem = path.stem
-            # Always index by stem
-            if stem not in self._source_module_path_cache:
-                self._source_module_path_cache[stem] = path
-            # Also index by declared MIB name from the inventory scan
-            declared = str(entry.get("mib_name") or "").strip()
-            if declared and declared not in self._source_module_path_cache:
-                self._source_module_path_cache[declared] = path
+            new_cache: dict[str, Path | None] = {}
+            ordered_inventory = sorted(
+                self.uploaded_source_inventory(),
+                key=self._stored_source_precedence_key,
+            )
+            for entry in ordered_inventory:
+                path = entry["path"]
+                stem = path.stem
+                if stem not in new_cache:
+                    new_cache[stem] = path
+                declared = str(entry.get("mib_name") or "").strip()
+                if declared and declared not in new_cache:
+                    new_cache[declared] = path
 
-        for path in self.iter_source_files(self.bundled_mibs_dir(), recursive=True):
-            stem = path.stem
-            if stem not in self._source_module_path_cache:
-                self._source_module_path_cache[stem] = path
-            try:
-                text = path.read_text(errors="ignore")
-                declared = self.extract_mib_name(path.name, text)
-                if declared and declared not in self._source_module_path_cache:
-                    self._source_module_path_cache[declared] = path
-            except OSError:
-                pass
+            for path in self.iter_source_files(self.bundled_mibs_dir(), recursive=True):
+                stem = path.stem
+                if stem not in new_cache:
+                    new_cache[stem] = path
+                try:
+                    text = path.read_text(errors="ignore")
+                    declared = self.extract_mib_name(path.name, text)
+                    if declared and declared not in new_cache:
+                        new_cache[declared] = path
+                except OSError:
+                    pass
+
+            self._source_module_path_cache.update(new_cache)
+            self._source_path_cache_warmed = True
 
     def source_path_for_module(
         self,
@@ -915,7 +939,8 @@ class ShellMibSourceService:
         self._warm_source_path_cache()
 
         # Return cached result — None means "not found in upload dirs"
-        return self._source_module_path_cache.get(module_name, None)
+        with self._cache_lock:
+            return self._source_module_path_cache.get(module_name, None)
 
     def materialize_cached_remote_modules(
         self,

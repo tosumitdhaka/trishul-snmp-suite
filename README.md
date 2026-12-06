@@ -6,8 +6,19 @@
 [![License](https://img.shields.io/github/license/tosumitdhaka/trishul-snmp-suite?style=for-the-badge)](LICENSE)
 [![GHCR](https://img.shields.io/badge/GHCR-Packages-blue?style=for-the-badge&logo=github)](https://github.com/tosumitdhaka?tab=packages&repo_name=trishul-snmp-suite)
 
-Trishul SNMP Suite is a bundle-first SNMP lab and operations shell. The
-`2.3.0` release introduces a complete **UI Overhaul & Frontend Migration** — replacing the legacy vanilla HTML/JS pages in `frontend/` with a React 19, TypeScript, and Tailwind CSS v4 workbench aligned to the `@trishul-developers/tokens` light/dark design system, while keeping the FastAPI + SQLite + pure-Python `trishul-smi` / `trishul-snmp` runtime unchanged.
+Trishul SNMP Suite is a bundle-first SNMP lab and operations shell built on a
+React 19 + TypeScript + Tailwind CSS v4 workbench (`frontend/`) and a FastAPI +
+SQLite + pure-Python `trishul-smi` / `trishul-snmp` backend (`backend/app`).
+
+> **v2.4.0 Performance Highlights** — Upgrading to `trishul-smi 0.6.0` + `trishul-snmp 0.7.2` and eliminating suite-side runtime overhead (cached lazy `MibBundle`, `SnmpClientPool`, debounced stats broadcasts, SQLite WAL) delivered a **7–9× end-to-end SNMP runtime speedup**, **~19–20× faster cold library imports**, and opt-in **Permissive MIB Validation** (`mib_permissive_mode`, fixing Issue #44). See full methodology and results in [docs/benchmarks.md](docs/benchmarks.md).
+>
+> | Benchmark | Before (`v2.3.0`) | After (`v2.4.0`) | Speedup |
+> |---|---:|---:|---:|
+> | `RuntimeService.manager_get` (3 varbinds) | `6.926 ms` (`144.4 req/s`) | **`0.772 ms`** (`1,295.3 req/s`) | **8.97×** |
+> | `RuntimeService.manager_walk` (60 OIDs) | `17.257 ms` (`3,476.8 oids/s`) | **`2.284 ms`** (`26,269.7 oids/s`) | **7.56×** |
+> | 20× concurrent GET (`SnmpClientPool`, 1 socket) | `61.509 ms` (`325.2 req/s`) | **`3.542 ms`** (`5,646.5 req/s`) | **17.37×** |
+> | Cold MIB compile (warm Lark, cold `.tsmi`) | `235.191 ms` | **`95.310 ms`** | **2.47×** |
+> | `import app.main` (FastAPI startup) | `678.525 ms` (`84.27 MB` RSS) | **`587.799 ms`** (`77.16 MB` RSS) | **1.15×** (`-7.11 MB`) |
 
 ![Trishul SNMP Suite Demo](./assets/trishul_snmp_demo.gif)
 
@@ -135,6 +146,7 @@ Start with:
 - [Workspaces](docs/workspaces.md)
 - [Architecture Overview](docs/architecture_overview.md)
 - [API Reference](docs/api_reference.md)
+- [Benchmarks](docs/benchmarks.md)
 
 Operator guides:
 

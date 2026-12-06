@@ -31,8 +31,12 @@ def _log(message: str, settings: Settings, *, level: str = "INFO") -> None:
 
 
 async def get_status(*, state: StateStore, runtime_service) -> dict[str, Any]:
-    runtime_state = await runtime_service.get_state()
-    listener = runtime_state["notifications"]["listener"]
+    get_listener_status = getattr(runtime_service, "get_listener_status", None)
+    if callable(get_listener_status):
+        listener = await get_listener_status()
+    else:
+        runtime_state = await runtime_service.get_state()
+        listener = runtime_state["notifications"]["listener"]
     communities = listener.get("communities") or []
     snap = state.snapshot()
     saved_port = state.coerce_port(snap.get(_LISTENER_PORT_KEY), default=1162)
@@ -43,6 +47,7 @@ async def get_status(*, state: StateStore, runtime_service) -> dict[str, Any]:
         "community": communities[0] if communities else saved_community,
         "resolve_mibs": bool(snap[_TRAP_RESOLVE_MIBS_KEY]),
         "uptime_seconds": state.uptime_seconds(_LISTENER_STARTED_AT_KEY) if listener["running"] else None,
+        "stale_bundle": bool(listener.get("stale_bundle", False)),
     }
 
 
@@ -62,7 +67,7 @@ async def start_listener(
     state.set_value(_LISTENER_COMMUNITY_KEY, str(community))
     state.set_value(_TRAP_RESOLVE_MIBS_KEY, bool(resolve_mibs))
     state.set_value(_LISTENER_STARTED_AT_KEY, datetime.now(timezone.utc).isoformat())
-    _log(f"Trap receiver started on UDP {port} community={community} resolve_mibs={bool(resolve_mibs)}", settings)
+    _log(f"Trap receiver started on UDP {port} community={'***' if community else '(none)'} resolve_mibs={bool(resolve_mibs)}", settings)
     await broadcast_status(settings=settings)
     return {"status": "started"}
 
@@ -431,7 +436,7 @@ def get_trap_event_snapshot(item: dict[str, Any], *, state: StateStore, history_
     return _format_trap_event(item, resolve_mibs=resolve_mibs, bundle=get_bundle())
 
 
-def clear_events(*, history_service) -> dict[str, str]:
+def clear_events(*, history_service, runtime_service=None) -> dict[str, str]:
     from sqlalchemy import delete, text
     from app.models import NotificationEvent
     with history_service.session_factory() as session:
@@ -441,10 +446,14 @@ def clear_events(*, history_service) -> dict[str, str]:
         # orphaned ids and the mirror cannot grow unboundedly (RCV-04).
         session.execute(text("DELETE FROM notification_event_search WHERE direction = 'received'"))
         session.commit()
+    if runtime_service is not None:
+        clear_recent = getattr(runtime_service, "clear_recent_events", None)
+        if callable(clear_recent):
+            clear_recent(direction="received")
     return {"status": "cleared"}
 
 
-def delete_event(*, history_service, event_id: int) -> dict[str, Any]:
+def delete_event(*, history_service, event_id: int, runtime_service=None) -> dict[str, Any]:
     """Delete a single received trap and its FTS mirror row (RCV-12).
 
     Only ``received`` events are deletable through this path; sent/decoded
@@ -464,6 +473,10 @@ def delete_event(*, history_service, event_id: int) -> dict[str, Any]:
             {"event_id": str(event_id)},
         )
         session.commit()
+    if runtime_service is not None:
+        remove_recent = getattr(runtime_service, "remove_recent_event", None)
+        if callable(remove_recent):
+            remove_recent(event_id)
     return {"status": "deleted", "id": event_id}
 
 

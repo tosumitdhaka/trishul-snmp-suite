@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import {
+  DEFAULT_SIMULATOR_PORT,
   countLogsByLevel,
   defaultValueForVarbind,
   downloadTextFile,
@@ -26,6 +27,7 @@ import {
   normalizeEnums,
 } from '../lib/workbench';
 import { useWorkbench } from '../context/WorkbenchContext';
+import { useSimulatorLogs, useSimulatorStatus, useStats } from '../context/telemetryStore';
 import { SecretInput, StatusLabel } from '../components/UiPrimitives';
 import { MibObjectPickerDrawer } from '../components/MibObjectPickerDrawer';
 import type { MibObjectSearchItem } from '../types/api';
@@ -36,16 +38,16 @@ const NUMERIC_TYPES = new Set(['Integer', 'Gauge32', 'Counter32', 'Counter64', '
 
 export const SimulatorWorkspace: React.FC = () => {
   const {
-    simulatorStatus,
-    stats,
-    simulatorLogs,
     clearLocalSimulatorLogs,
     refreshLiveState,
     notify,
     confirm,
   } = useWorkbench();
+  const simulatorStatus = useSimulatorStatus();
+  const stats = useStats();
+  const simulatorLogs = useSimulatorLogs();
 
-  const [port, setPort] = useState<number>(simulatorStatus?.port || 1061);
+  const [port, setPort] = useState<number>(simulatorStatus?.port || DEFAULT_SIMULATOR_PORT);
   const [community, setCommunity] = useState<string>(simulatorStatus?.community || 'public');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [customDataWarnings, setCustomDataWarnings] = useState<string[]>([]);
@@ -80,7 +82,7 @@ export const SimulatorWorkspace: React.FC = () => {
 
   useEffect(() => {
     if (simulatorStatus) {
-      setPort(simulatorStatus.port || 1061);
+      setPort(simulatorStatus.port || DEFAULT_SIMULATOR_PORT);
       setCommunity(simulatorStatus.community || 'public');
     }
   }, [simulatorStatus?.port, simulatorStatus?.community]);
@@ -106,18 +108,25 @@ export const SimulatorWorkspace: React.FC = () => {
 
   const dirty = jsonText !== savedJsonText;
 
+  // Debounce JSON.parse validation (200ms) while editing custom OID overrides
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        const parsed = JSON.parse(jsonText);
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          setJsonError('Root value must be a JSON object mapping OIDs to values.');
+        } else {
+          setJsonError(null);
+        }
+      } catch (err) {
+        setJsonError(err instanceof Error ? err.message : 'Invalid JSON syntax');
+      }
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [jsonText]);
+
   const handleJsonChange = (next: string) => {
     setJsonText(next);
-    try {
-      const parsed = JSON.parse(next);
-      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        setJsonError('Root value must be a JSON object mapping OIDs to values.');
-      } else {
-        setJsonError(null);
-      }
-    } catch (err) {
-      setJsonError(err instanceof Error ? err.message : 'Invalid JSON syntax');
-    }
   };
 
   const handleFormatJson = () => {
@@ -158,12 +167,17 @@ export const SimulatorWorkspace: React.FC = () => {
   };
 
   const handleSaveData = async () => {
-    if (jsonError) return;
     let parsed: Record<string, unknown>;
     try {
-      parsed = JSON.parse(jsonText) as Record<string, unknown>;
-    } catch {
-      setJsonError('Invalid JSON syntax');
+      const raw: unknown = JSON.parse(jsonText);
+      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+        setJsonError('Root value must be a JSON object mapping OIDs to values.');
+        return;
+      }
+      parsed = raw as Record<string, unknown>;
+      setJsonError(null);
+    } catch (err) {
+      setJsonError(err instanceof Error ? err.message : 'Invalid JSON syntax');
       return;
     }
     setSavingData(true);
@@ -607,7 +621,7 @@ export const SimulatorWorkspace: React.FC = () => {
                         : 'text-[var(--tui-info-ink)]';
                 return (
                   <div
-                    key={`${idx}-${entry.time}`}
+                    key={entry.id ?? `${idx}-${entry.time}`}
                     className="flex items-start gap-3 py-1 border-b border-[var(--tui-terminal-border)]"
                   >
                     <span className="text-[var(--tui-terminal-muted)] shrink-0 tabular-nums">

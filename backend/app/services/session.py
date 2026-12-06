@@ -4,7 +4,9 @@ import hashlib
 import json
 import os
 import secrets
-import uuid
+import threading
+import time
+from collections import deque
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import delete, func, select
@@ -18,6 +20,85 @@ _AUTH_USERNAME_KEY = "auth.username"
 _AUTH_PASSWORD_HASH_KEY = "auth.password_hash"
 _SQLITE_CREDENTIAL_STORE = "sqlite:app_settings"
 _SQLITE_SESSION_STORE = "sqlite:auth_sessions"
+
+_SCRYPT_PREFIX = "scrypt"
+_SCRYPT_N = 16384
+_SCRYPT_R = 8
+_SCRYPT_P = 1
+_SCRYPT_DKLEN = 32
+_LAST_SEEN_TOUCH_INTERVAL_SECONDS = 60
+
+
+class _LoginRateLimiter:
+    """In-memory sliding-window rate limiter keyed by (client_ip, username)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._failures: dict[tuple[str, str], deque[float]] = {}
+
+    def _limits(self) -> tuple[int, float]:
+        try:
+            max_attempts = int(os.getenv("TRISHUL_LOGIN_RATE_LIMIT_MAX_ATTEMPTS", "10"))
+        except ValueError:
+            max_attempts = 10
+        try:
+            window_seconds = float(os.getenv("TRISHUL_LOGIN_RATE_LIMIT_WINDOW_SECONDS", "300"))
+        except ValueError:
+            window_seconds = 300.0
+        return max_attempts, window_seconds
+
+    def _prune(self, bucket: deque[float], now: float, window_seconds: float) -> None:
+        cutoff = now - window_seconds
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+
+    def check(self, *, client_ip: str | None, username: str) -> None:
+        max_attempts, window_seconds = self._limits()
+        if max_attempts <= 0 or window_seconds <= 0:
+            return
+        key = ((client_ip or "unknown").strip() or "unknown", username)
+        now = time.monotonic()
+        with self._lock:
+            bucket = self._failures.get(key)
+            if not bucket:
+                return
+            self._prune(bucket, now, window_seconds)
+            if not bucket:
+                self._failures.pop(key, None)
+                return
+            if len(bucket) >= max_attempts:
+                raise SessionServiceError(
+                    "Too many failed login attempts. Please try again later.",
+                    status_code=429,
+                )
+
+    def record_failure(self, *, client_ip: str | None, username: str) -> None:
+        max_attempts, window_seconds = self._limits()
+        if max_attempts <= 0 or window_seconds <= 0:
+            return
+        key = ((client_ip or "unknown").strip() or "unknown", username)
+        now = time.monotonic()
+        with self._lock:
+            bucket = self._failures.setdefault(key, deque())
+            self._prune(bucket, now, window_seconds)
+            bucket.append(now)
+
+    def record_success(self, *, client_ip: str | None, username: str) -> None:
+        key = ((client_ip or "unknown").strip() or "unknown", username)
+        with self._lock:
+            self._failures.pop(key, None)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._failures.clear()
+
+
+_LOGIN_RATE_LIMITER = _LoginRateLimiter()
+
+
+def reset_login_rate_limiter() -> None:
+    """Clear login rate-limit buckets (used by tests and reset flows)."""
+    _LOGIN_RATE_LIMITER.reset()
 
 
 class SessionServiceError(RuntimeError):
@@ -34,20 +115,43 @@ class SessionService:
         self.session_factory = create_session_factory(self.settings.database_url)
         self.app_settings = AppSettingsService(self.settings)
 
-    def login(self, *, username: str, password: str) -> dict[str, str]:
+    def login(
+        self,
+        *,
+        username: str,
+        password: str,
+        client_ip: str | None = None,
+    ) -> dict[str, str]:
         normalized_username = username.strip()
         if not normalized_username or not password:
             raise SessionServiceError("username and password are required.")
 
+        _LOGIN_RATE_LIMITER.check(client_ip=client_ip, username=normalized_username)
+
         with self.session_factory() as session:
             stored = self._load_credentials(session)
             if not secrets.compare_digest(normalized_username, stored["username"]):
+                _LOGIN_RATE_LIMITER.record_failure(client_ip=client_ip, username=normalized_username)
                 raise SessionServiceError("Invalid credentials.", status_code=401)
             if not self._verify_password(password, stored["password"]):
+                _LOGIN_RATE_LIMITER.record_failure(client_ip=client_ip, username=normalized_username)
                 raise SessionServiceError("Invalid credentials.", status_code=401)
 
-            token = str(uuid.uuid4())
+            _LOGIN_RATE_LIMITER.record_success(client_ip=client_ip, username=normalized_username)
+
+            if self._needs_rehash(stored["password"]):
+                self._set_setting_value(
+                    session,
+                    _AUTH_PASSWORD_HASH_KEY,
+                    self._hash_password(password),
+                )
+
             issued_at = datetime.now(timezone.utc)
+            timeout_seconds = self._effective_session_timeout()
+            cutoff = issued_at - timedelta(seconds=timeout_seconds)
+            session.execute(delete(AuthSession).where(AuthSession.last_seen_at < cutoff))
+
+            token = secrets.token_urlsafe(32)
             session.add(
                 AuthSession(
                     token=token,
@@ -180,9 +284,11 @@ class SessionService:
                 status_code=401,
             )
 
+        now = datetime.now(timezone.utc)
         last_seen_at = self._normalize_dt(auth_session.last_seen_at)
-        elapsed = (datetime.now(timezone.utc) - last_seen_at).total_seconds()
-        if elapsed > self._effective_session_timeout():
+        elapsed = (now - last_seen_at).total_seconds()
+        effective_timeout = self._effective_session_timeout()
+        if elapsed > effective_timeout:
             session.delete(auth_session)
             session.commit()
             raise SessionServiceError(
@@ -190,8 +296,9 @@ class SessionService:
                 status_code=401,
             )
 
-        if touch:
-            auth_session.last_seen_at = datetime.now(timezone.utc)
+        touch_interval = min(_LAST_SEEN_TOUCH_INTERVAL_SECONDS, max(1.0, effective_timeout / 4.0))
+        if touch and elapsed >= touch_interval:
+            auth_session.last_seen_at = now
             session.commit()
 
         return auth_session.username, auth_session
@@ -210,7 +317,11 @@ class SessionService:
         bootstrap = self._load_bootstrap_credentials_from_file() or self._default_credentials()
         normalized_username = str(bootstrap["username"]).strip() or self._default_credentials()["username"]
         raw_password = str(bootstrap["password"])
-        normalized_password = raw_password if "$" in raw_password else self._hash_password(raw_password)
+        normalized_password = (
+            raw_password
+            if self._is_hashed_password(raw_password)
+            else self._hash_password(raw_password)
+        )
         self._store_credentials(
             session,
             username=normalized_username,
@@ -259,16 +370,67 @@ class SessionService:
             "password": password,
         }
 
+    def _is_hashed_password(self, value: str) -> bool:
+        if value.startswith(f"{_SCRYPT_PREFIX}$"):
+            return len(value.split("$")) == 6
+        if "$" in value:
+            salt, digest = value.split("$", 1)
+            return len(salt) == 32 and len(digest) == 64
+        return False
+
+    def _needs_rehash(self, stored: str) -> bool:
+        return not stored.startswith(f"{_SCRYPT_PREFIX}$")
+
     def _hash_password(self, password: str) -> str:
-        salt = os.urandom(16).hex()
-        digest = hashlib.sha256((salt + password).encode()).hexdigest()
-        return f"{salt}${digest}"
+        salt = os.urandom(16)
+        derived = hashlib.scrypt(
+            password.encode("utf-8"),
+            salt=salt,
+            n=_SCRYPT_N,
+            r=_SCRYPT_R,
+            p=_SCRYPT_P,
+            dklen=_SCRYPT_DKLEN,
+        )
+        return (
+            f"{_SCRYPT_PREFIX}${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}"
+            f"${salt.hex()}${derived.hex()}"
+        )
 
     def _verify_password(self, plain: str, stored: str) -> bool:
-        if "$" not in stored:
-            return secrets.compare_digest(plain, stored)
+        if not stored or "$" not in stored:
+            return False
+        if stored.startswith(f"{_SCRYPT_PREFIX}$"):
+            parts = stored.split("$")
+            if len(parts) != 6:
+                return False
+            _, n_s, r_s, p_s, salt_hex, expected_hex = parts
+            try:
+                n = int(n_s)
+                r = int(r_s)
+                p = int(p_s)
+                salt = bytes.fromhex(salt_hex)
+                expected_bytes = bytes.fromhex(expected_hex)
+            except ValueError:
+                return False
+            if n <= 1 or r <= 0 or p <= 0 or not salt or not expected_bytes:
+                return False
+            try:
+                derived = hashlib.scrypt(
+                    plain.encode("utf-8"),
+                    salt=salt,
+                    n=n,
+                    r=r,
+                    p=p,
+                    dklen=len(expected_bytes),
+                )
+            except ValueError:
+                return False
+            return secrets.compare_digest(derived, expected_bytes)
+
         salt, expected_hash = stored.split("$", 1)
-        digest = hashlib.sha256((salt + plain).encode()).hexdigest()
+        if not salt or not expected_hash:
+            return False
+        digest = hashlib.sha256((salt + plain).encode("utf-8")).hexdigest()
         return secrets.compare_digest(digest, expected_hash)
 
     def _default_credentials(self) -> dict[str, str]:
@@ -287,6 +449,7 @@ class SessionService:
 
 
 def reset_session_store(settings: Settings | None = None) -> None:
+    reset_login_rate_limiter()
     runtime_settings = settings or get_settings()
     session_factory = create_session_factory(runtime_settings.database_url)
     with session_factory() as session:

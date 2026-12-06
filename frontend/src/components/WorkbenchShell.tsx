@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { useWorkbench } from '../context/WorkbenchContext';
+import { useSimulatorStatus, useTrapStatus, useWsStatus } from '../context/telemetryStore';
 import type { WorkspaceId } from '../types/api';
 import { StatusLabel, TrishulMark } from './UiPrimitives';
 
@@ -51,10 +52,10 @@ export const WorkbenchShell: React.FC<{ children: React.ReactNode }> = ({ childr
     activeWorkspace,
     navigate,
     setPaletteOpen,
-    wsStatus,
-    simulatorStatus,
-    trapStatus,
   } = useWorkbench();
+  const wsStatus = useWsStatus();
+  const simulatorStatus = useSimulatorStatus();
+  const trapStatus = useTrapStatus();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);

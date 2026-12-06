@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   ArrowUpDown,
@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api';
 import {
+  DEFAULT_SIMULATOR_PORT,
   downloadTextFile,
   formatRelativeTime,
   isNumericOid,
@@ -24,6 +25,7 @@ import {
   toTsv,
 } from '../lib/workbench';
 import { useWorkbench } from '../context/WorkbenchContext';
+import { telemetryStore, useTelemetrySelector } from '../context/telemetryStore';
 import { EmptyPane, SecretInput } from '../components/UiPrimitives';
 import { MibObjectPickerDrawer } from '../components/MibObjectPickerDrawer';
 import type { MibNodeRecord, WalkExecuteResponse, WalkHistoryEntry } from '../types/api';
@@ -91,12 +93,27 @@ function loadRecentTargets(): string[] {
   }
 }
 
+function filterWalkJsonData(result: WalkExecuteResponse | null, filterQuery: string): unknown {
+  if (!result) return null;
+  const rawData = result.data ?? result;
+  const q = filterQuery.trim().toLowerCase();
+  if (!q || !Array.isArray(rawData)) return rawData;
+  return rawData.filter((entry) => JSON.stringify(entry).toLowerCase().includes(q));
+}
+
+function hasWalkResultRows(res: WalkExecuteResponse): boolean {
+  if (Array.isArray(res.data) && res.data.length > 0) return true;
+  if (res.rawLines && res.rawLines.some((line) => line.trim().length > 0)) return true;
+  return Boolean(res.raw && res.raw.trim().length > 0);
+}
+
 export const WalkerWorkspace: React.FC = () => {
-  const { simulatorStatus, handoff, clearHandoff, navigate, notify, refreshLiveState } = useWorkbench();
+  const { handoff, clearHandoff, navigate, notify, refreshLiveState } = useWorkbench();
+  const simulatorPort = useTelemetrySelector((s) => s.simulatorStatus?.port);
 
   const initialDraft = useMemo(() => loadWalkDraft(), []);
   const [target, setTarget] = useState(initialDraft.target || '127.0.0.1');
-  const [port, setPort] = useState(initialDraft.port || simulatorStatus?.port || 1061);
+  const [port, setPort] = useState(initialDraft.port || simulatorPort || DEFAULT_SIMULATOR_PORT);
   const [portEdited, setPortEdited] = useState(Boolean(initialDraft.port));
   const [community, setCommunity] = useState(initialDraft.community || 'public');
   const [oid, setOid] = useState(initialDraft.oid || '1.3.6.1.2.1.1');
@@ -111,6 +128,7 @@ export const WalkerWorkspace: React.FC = () => {
   const [resolving, setResolving] = useState(false);
   const [oidSuggestions, setOidSuggestions] = useState<MibNodeRecord[]>([]);
   const [oidSuggestOpen, setOidSuggestOpen] = useState(false);
+  const [oidInputFocused, setOidInputFocused] = useState(false);
   const oidInputFocusedRef = useRef(false);
 
   const [running, setRunning] = useState(false);
@@ -147,24 +165,34 @@ export const WalkerWorkspace: React.FC = () => {
     }
   }, [handoff, clearHandoff]);
 
+  // Abort any in-flight walk request on unmount
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, []);
+
   // Keep local simulator port in sync if user has not overridden port
   useEffect(() => {
-    if (!portEdited && target === '127.0.0.1' && simulatorStatus?.port) {
-      setPort(simulatorStatus.port);
+    if (!portEdited && target === '127.0.0.1' && simulatorPort) {
+      setPort(simulatorPort);
     }
-  }, [portEdited, target, simulatorStatus?.port]);
+  }, [portEdited, target, simulatorPort]);
 
-  // Live OID / Symbol typeahead suggestions
+  // Live OID / Symbol typeahead suggestions (only while input is focused)
   useEffect(() => {
+    if (!oidInputFocused) return;
     const q = oid.trim();
     if (q.length < 2) {
       setOidSuggestions([]);
       return;
     }
     let active = true;
+    const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        const res = await api.searchBrowse(q, undefined, undefined, 6);
+        const res = await api.searchBrowse(q, undefined, undefined, 6, controller.signal);
         if (!active) return;
         setOidSuggestions((res.results || []).slice(0, 6));
       } catch {
@@ -173,18 +201,25 @@ export const WalkerWorkspace: React.FC = () => {
     }, 180);
     return () => {
       active = false;
+      controller.abort();
       window.clearTimeout(timer);
     };
-  }, [oid]);
+  }, [oid, oidInputFocused]);
 
-  const persistHistory = (next: WalkHistoryEntry[]) => {
-    setHistory(next);
-    try {
-      localStorage.setItem(WALK_HISTORY_KEY, JSON.stringify(next));
-    } catch {
-      // ignore
-    }
-  };
+  const persistHistory = useCallback(
+    (updater: WalkHistoryEntry[] | ((prev: WalkHistoryEntry[]) => WalkHistoryEntry[])) => {
+      setHistory((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        try {
+          localStorage.setItem(WALK_HISTORY_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    },
+    []
+  );
 
   const rememberTarget = (host: string) => {
     const clean = host.trim();
@@ -263,7 +298,7 @@ export const WalkerWorkspace: React.FC = () => {
       );
       setResult(res);
       setLastRunTarget(reqTarget);
-      const tableAvailable = normalizeWalkTableRows(res).length > 0;
+      const tableAvailable = hasWalkResultRows(res);
       setViewMode(tableAvailable ? 'table' : !reqParse || res.mode === 'raw' ? 'raw' : 'json');
       rememberTarget(reqTarget);
 
@@ -281,10 +316,10 @@ export const WalkerWorkspace: React.FC = () => {
         retries: reqRetries,
         count: res.count ?? 0,
       };
-      persistHistory(
+      persistHistory((prev) =>
         [
           entry,
-          ...history.filter((h) => !(h.target === reqTarget && h.port === reqPort && h.oid === reqOid)),
+          ...prev.filter((h) => !(h.target === reqTarget && h.port === reqPort && h.oid === reqOid)),
         ].slice(0, 20)
       );
       notify(`Walk completed: ${res.count} items.`, 'success');
@@ -322,7 +357,7 @@ export const WalkerWorkspace: React.FC = () => {
   }, [tableRows, filterQuery, sortCol, sortDir]);
 
   const filteredRawLines = useMemo(() => {
-    if (!result) return [];
+    if (viewMode !== 'raw' || !result) return [];
     const lines =
       result.rawLines && result.rawLines.length > 0
         ? result.rawLines
@@ -334,15 +369,17 @@ export const WalkerWorkspace: React.FC = () => {
     const q = filterQuery.trim().toLowerCase();
     if (!q) return lines;
     return lines.filter((line) => line.toLowerCase().includes(q));
-  }, [result, filterQuery]);
+  }, [viewMode, result, filterQuery]);
 
   const filteredJsonData = useMemo(() => {
-    if (!result) return null;
-    const rawData = result.data ?? result;
-    const q = filterQuery.trim().toLowerCase();
-    if (!q || !Array.isArray(rawData)) return rawData;
-    return rawData.filter((entry) => JSON.stringify(entry).toLowerCase().includes(q));
-  }, [result, filterQuery]);
+    if (viewMode !== 'json' || !result) return null;
+    return filterWalkJsonData(result, filterQuery);
+  }, [viewMode, result, filterQuery]);
+
+  const formattedJsonText = useMemo(() => {
+    if (viewMode !== 'json' || !result) return '';
+    return JSON.stringify(filteredJsonData ?? result.data ?? result, null, 2);
+  }, [viewMode, result, filteredJsonData]);
 
   const toggleSort = (col: 'oid' | 'type' | 'value') => {
     if (sortCol === col) {
@@ -358,7 +395,9 @@ export const WalkerWorkspace: React.FC = () => {
     const text =
       viewMode === 'raw' && filteredRawLines.length > 0
         ? filteredRawLines.join('\n')
-        : JSON.stringify(filteredJsonData ?? result.data ?? result, null, 2);
+        : viewMode === 'json'
+          ? formattedJsonText
+          : JSON.stringify(filterWalkJsonData(result, filterQuery) ?? result.data ?? result, null, 2);
     try {
       await navigator.clipboard.writeText(text);
       notify('Walk output copied to clipboard.', 'success');
@@ -416,9 +455,13 @@ export const WalkerWorkspace: React.FC = () => {
   const handleExportJson = () => {
     if (!result) return;
     const hostLabel = (lastRunTarget || target || 'walk').replace(/[^A-Za-z0-9_.-]+/g, '_');
+    const jsonPayload =
+      viewMode === 'json'
+        ? formattedJsonText
+        : JSON.stringify(filterWalkJsonData(result, filterQuery) ?? result.data ?? result, null, 2);
     downloadTextFile(
       `walk-${hostLabel}-${Date.now()}.json`,
-      JSON.stringify(filteredJsonData ?? result.data ?? result, null, 2),
+      jsonPayload,
       'application/json'
     );
   };
@@ -487,11 +530,12 @@ export const WalkerWorkspace: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                const simPort = simulatorStatus?.port || 1061;
+                const liveSim = telemetryStore.getSnapshot().simulatorStatus;
+                const simPort = liveSim?.port || DEFAULT_SIMULATOR_PORT;
                 setTarget('127.0.0.1');
                 setPort(simPort);
                 setPortEdited(true);
-                setCommunity(simulatorStatus?.community || 'public');
+                setCommunity(liveSim?.community || 'public');
                 notify(
                   `Targeted local simulator (127.0.0.1:${simPort}).`,
                   'info'
@@ -568,10 +612,12 @@ export const WalkerWorkspace: React.FC = () => {
                 autoComplete="off"
                 onFocus={() => {
                   oidInputFocusedRef.current = true;
+                  setOidInputFocused(true);
                   if (oidSuggestions.length > 0) setOidSuggestOpen(true);
                 }}
                 onBlur={() => {
                   oidInputFocusedRef.current = false;
+                  setOidInputFocused(false);
                   window.setTimeout(() => {
                     if (!oidInputFocusedRef.current) setOidSuggestOpen(false);
                   }, 150);
@@ -815,7 +861,7 @@ export const WalkerWorkspace: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => persistHistory(history.filter((h) => h.id !== item.id))}
+                    onClick={() => persistHistory((prev) => prev.filter((h) => h.id !== item.id))}
                     aria-label={`Remove ${item.oid} from history`}
                     className="p-1 text-[var(--tui-ink-muted)] hover:text-[var(--tui-danger-ink)] cursor-pointer"
                   >
@@ -1050,7 +1096,7 @@ export const WalkerWorkspace: React.FC = () => {
             </pre>
           ) : (
             <pre className="p-4 font-mono text-xs leading-relaxed text-[var(--tui-ink-primary)] whitespace-pre-wrap break-words">
-              {JSON.stringify(filteredJsonData ?? result.data ?? result, null, 2)}
+              {formattedJsonText}
             </pre>
           )}
         </div>

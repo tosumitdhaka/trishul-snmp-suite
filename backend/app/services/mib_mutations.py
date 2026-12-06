@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from app.services.bundles import (
 )
 
 _LOG_PREVIEW_LIMIT = 12
+_VALID_MIB_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 
 
 def _normalized_names(values: list[Any] | None) -> list[str]:
@@ -597,6 +599,12 @@ class ShellMibMutationService:
             dep
             for dep in dict.fromkeys(str(dep).strip() for dep in dependencies if str(dep).strip())
         ]
+        for dep in requested:
+            if _VALID_MIB_NAME_RE.fullmatch(dep) is None:
+                raise self.error_cls(
+                    f"Invalid MIB dependency name '{dep}'. Names must match ^[A-Za-z0-9][A-Za-z0-9_-]{{0,127}}$."
+                )
+
         available = self.available_source_mib_names()
         cached = [dep for dep in requested if dep in available]
         missing = [dep for dep in requested if dep not in available]

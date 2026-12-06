@@ -10,7 +10,9 @@ import type {
 
 const SIMULATOR_LOG_BATCH_WINDOW_MS = 1200;
 const SIMULATOR_LOG_RETENTION = 500;
+let simulatorLogIdSeq = 1;
 
+export const DEFAULT_SIMULATOR_PORT = 1061;
 export const COMMUNITY_MASK = '••••••';
 
 export function formatUptime(seconds: number | null | undefined): string {
@@ -73,7 +75,7 @@ export function downloadBlob(filename: string, blob: Blob): void {
   document.body.appendChild(anchor);
   anchor.click();
   document.body.removeChild(anchor);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function downloadTextFile(filename: string, content: string, mimeType = 'text/plain;charset=utf-8'): void {
@@ -166,6 +168,7 @@ export function normalizeSimulatorLog(entry: Partial<SimulatorLogEntry>): Simula
   const fallbackTime = String(entry.time ?? '');
   const timestamp = entry.last_event_timestamp || entry.timestamp || undefined;
   return {
+    id: entry.id ?? simulatorLogIdSeq++,
     time: formatClockTime(timestamp || fallbackTime),
     timestamp: entry.timestamp,
     last_event_timestamp: entry.last_event_timestamp,
@@ -218,6 +221,7 @@ export function appendBatchedSimulatorLog(
       copy[copy.length - 1] = {
         ...prev,
         ...next,
+        id: prev.id ?? next.id,
         request_count: reqCount,
         oid_count: oidCount,
         first_requested_oid: firstRequested,
