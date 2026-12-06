@@ -40,6 +40,7 @@ class SettingsBody(BaseModel):
     auto_start_trap_receiver: bool = False
     session_timeout: int = Field(3600, ge=60, le=86400)
     mib_auto_fetch: bool = False
+    mib_permissive_mode: bool = False
     mib_remote_sources: list[str] = Field(default_factory=list)
 
 
@@ -140,6 +141,7 @@ async def get_settings_app(
         "auto_start_trap_receiver": bool(snap[_AUTO_START_TRAP_RECEIVER_KEY]),
         "session_timeout": int(values.get("session_timeout_seconds", 3600)),
         "mib_auto_fetch": bool(snap[_MIB_AUTO_FETCH_KEY]),
+        "mib_permissive_mode": bool(values.get("mib_permissive_mode", False)),
         "mib_remote_sources": list(snap[_MIB_REMOTE_SOURCES_KEY]),
         # SET-12: persist the restart-required badge across navigation by
         # re-deriving it from the SET-01 autostart-vs-runtime state on load.
@@ -181,7 +183,12 @@ async def update_settings_app(
     if source_error is not None:
         raise HTTPException(status_code=400, detail=source_error)
     try:
-        app_settings.update_settings({"session_timeout_seconds": int(body.session_timeout)})
+        app_settings.update_settings(
+            {
+                "session_timeout_seconds": int(body.session_timeout),
+                "mib_permissive_mode": bool(body.mib_permissive_mode),
+            }
+        )
     except AppSettingsServiceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     state.set_value(_AUTO_START_SIMULATOR_KEY, bool(body.auto_start_simulator))

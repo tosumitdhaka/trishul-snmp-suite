@@ -169,6 +169,16 @@ class AppSettingsService:
                 "max": 20,
                 "step": 1,
             },
+            "mib_permissive_mode": {
+                "label": "Permissive MIB Validation",
+                "description": (
+                    "Accept non-strict vendor MIB enum labels and trailing commas as warnings; "
+                    "disable for strict SMIv2."
+                ),
+                "category": "mibs",
+                "type": "boolean",
+                "default": False,
+            },
         }
 
     def list_settings(self) -> dict[str, Any]:
@@ -186,6 +196,12 @@ class AppSettingsService:
         if key not in values:
             raise AppSettingsServiceError(f"Unknown application setting: {key}")
         return int(values[key])
+
+    def get_bool(self, key: str) -> bool:
+        values = self._cached_or_load_values()
+        if key not in values:
+            raise AppSettingsServiceError(f"Unknown application setting: {key}")
+        return bool(values[key])
 
     def update_settings(self, updates: Mapping[str, Any]) -> dict[str, Any]:
         if not updates:
@@ -238,6 +254,13 @@ class AppSettingsService:
 
     def _item_payload(self, key: str, value: Any) -> dict[str, Any]:
         definition = self._definitions[key]
+        constraints: dict[str, Any] = {}
+        if definition["type"] == "integer":
+            constraints = {
+                "min": definition["min"],
+                "max": definition["max"],
+                "step": definition["step"],
+            }
         return {
             "key": key,
             "label": definition["label"],
@@ -246,15 +269,15 @@ class AppSettingsService:
             "type": definition["type"],
             "default": definition["default"],
             "value": value,
-            "constraints": {
-                "min": definition["min"],
-                "max": definition["max"],
-                "step": definition["step"],
-            },
+            "constraints": constraints,
         }
 
-    def _normalize_value(self, key: str, value: Any) -> int:
+    def _normalize_value(self, key: str, value: Any) -> int | bool:
         definition = self._definitions[key]
+        if definition["type"] == "boolean":
+            if not isinstance(value, bool):
+                raise AppSettingsServiceError(f"{key} must be a boolean.")
+            return value
         if definition["type"] != "integer":
             raise AppSettingsServiceError(f"Unsupported application setting type for {key}.")
 
