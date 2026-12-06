@@ -10,15 +10,15 @@ Trishul SNMP Suite is a bundle-first SNMP lab and operations shell built on a
 React 19 + TypeScript + Tailwind CSS v4 workbench (`frontend/`) and a FastAPI +
 SQLite + pure-Python `trishul-smi` / `trishul-snmp` backend (`backend/app`).
 
-> **v2.4.0 Performance Highlights** — Upgrading to `trishul-smi 0.5.5` + `trishul-snmp 0.7.2` and eliminating suite-side runtime overhead (cached lazy `MibBundle`, `SnmpClientPool`, debounced stats broadcasts, SQLite WAL) delivered an **8–10× end-to-end SNMP runtime speedup** and **>21× faster cold library imports**. See full methodology and results in [docs/benchmarks.md](docs/benchmarks.md).
+> **v2.4.0 Performance Highlights** — Upgrading to `trishul-smi 0.6.0` + `trishul-snmp 0.7.2` and eliminating suite-side runtime overhead (cached lazy `MibBundle`, `SnmpClientPool`, debounced stats broadcasts, SQLite WAL) delivered a **7–9× end-to-end SNMP runtime speedup**, **~19–20× faster cold library imports**, and opt-in **Permissive MIB Validation** (`mib_permissive_mode`, fixing Issue #44). See full methodology and results in [docs/benchmarks.md](docs/benchmarks.md).
 >
 > | Benchmark | Before (`v2.3.0`) | After (`v2.4.0`) | Speedup |
 > |---|---:|---:|---:|
-> | `RuntimeService.manager_get` (3 varbinds) | `6.926 ms` (`144.4 req/s`) | **`0.699 ms`** (`1,430.6 req/s`) | **9.91×** |
-> | `RuntimeService.manager_walk` (60 OIDs) | `17.257 ms` (`3,476.8 oids/s`) | **`2.160 ms`** (`27,777.8 oids/s`) | **7.99×** |
-> | 20× concurrent GET (`SnmpClientPool`, 1 socket) | `61.509 ms` (`325.2 req/s`) | **`4.031 ms`** (`4,961.5 req/s`) | **15.26×** |
-> | Cold MIB compile (warm Lark, cold `.tsmi`) | `235.191 ms` | **`88.743 ms`** | **2.65×** |
-> | `import app.main` (FastAPI startup) | `678.525 ms` (`84.27 MB` RSS) | **`543.679 ms`** (`77.11 MB` RSS) | **1.25×** (`-7.16 MB`) |
+> | `RuntimeService.manager_get` (3 varbinds) | `6.926 ms` (`144.4 req/s`) | **`0.772 ms`** (`1,295.3 req/s`) | **8.97×** |
+> | `RuntimeService.manager_walk` (60 OIDs) | `17.257 ms` (`3,476.8 oids/s`) | **`2.284 ms`** (`26,269.7 oids/s`) | **7.56×** |
+> | 20× concurrent GET (`SnmpClientPool`, 1 socket) | `61.509 ms` (`325.2 req/s`) | **`3.542 ms`** (`5,646.5 req/s`) | **17.37×** |
+> | Cold MIB compile (warm Lark, cold `.tsmi`) | `235.191 ms` | **`95.310 ms`** | **2.47×** |
+> | `import app.main` (FastAPI startup) | `678.525 ms` (`84.27 MB` RSS) | **`587.799 ms`** (`77.16 MB` RSS) | **1.15×** (`-7.11 MB`) |
 
 ![Trishul SNMP Suite Demo](./assets/trishul_snmp_demo.gif)
 
