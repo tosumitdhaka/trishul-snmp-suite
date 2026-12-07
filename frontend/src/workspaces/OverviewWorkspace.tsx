@@ -7,13 +7,11 @@ import {
   Database,
   FolderTree,
   Play,
-  RotateCcw,
   Route,
   Server,
   Sliders,
   Square,
 } from 'lucide-react';
-import { api } from '../lib/api';
 import { formatRelativeTime, formatUptime } from '../lib/workbench';
 import { useWorkbench } from '../context/WorkbenchContext';
 import {
@@ -31,8 +29,6 @@ export const OverviewWorkspace: React.FC = () => {
     mibSummary,
     navigate,
     notify,
-    confirm,
-    refreshLiveState,
     toggleSimulator,
     toggleTrapReceiver,
   } = useWorkbench();
@@ -63,22 +59,6 @@ export const OverviewWorkspace: React.FC = () => {
       notify(err instanceof Error ? err.message : 'Trap Receiver toggle failed', 'error');
     } finally {
       setBusyService(null);
-    }
-  };
-
-  const handleResetStats = async () => {
-    const ok = await confirm({
-      title: 'Reset all activity counters?',
-      message: 'This clears cumulative SNMP requests, walk runs, trap totals, and MIB reload counts.',
-      confirmLabel: 'Reset Counters',
-    });
-    if (!ok) return;
-    try {
-      await api.resetStats();
-      await refreshLiveState();
-      notify('Activity counters reset.', 'success');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to reset counters', 'error');
     }
   };
 
@@ -250,14 +230,6 @@ export const OverviewWorkspace: React.FC = () => {
       <section aria-label="Activity telemetry">
         <div className="flex items-center justify-between mb-2.5">
           <h2 className="text-xs font-semibold text-[var(--tui-ink-muted)]">Activity Telemetry</h2>
-          <button
-            type="button"
-            onClick={() => void handleResetStats()}
-            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-[var(--tui-border-control)] bg-[var(--tui-bg-surface)] hover:bg-[var(--tui-bg-hover)] text-xs font-medium text-[var(--tui-ink-secondary)] transition-colors cursor-pointer"
-          >
-            <RotateCcw className="w-3 h-3" />
-            <span>Reset Counters</span>
-          </button>
         </div>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-px bg-[var(--tui-border-default)] border border-[var(--tui-border-default)] rounded-xl overflow-hidden">
           {telemetryMetrics.map((m) => (

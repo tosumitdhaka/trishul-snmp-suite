@@ -42,6 +42,11 @@ class SettingsBody(BaseModel):
     session_timeout: int = Field(3600, ge=60, le=86400)
     mib_auto_fetch: bool = False
     mib_permissive_mode: bool = False
+    mib_upload_max_files: int = Field(500, ge=1, le=2000)
+    mib_upload_max_total_mb: int = Field(128, ge=1, le=512)
+    mib_upload_max_file_mb: int = Field(16, ge=1, le=64)
+    overview_refresh_interval_seconds: int = Field(5, ge=2, le=300)
+    overview_event_limit: int = Field(8, ge=1, le=25)
     mib_remote_sources: list[str] = Field(default_factory=list)
 
 
@@ -136,6 +141,11 @@ async def get_settings_app(
         "session_timeout": int(values.get("session_timeout_seconds", 3600)),
         "mib_auto_fetch": bool(snap[_MIB_AUTO_FETCH_KEY]),
         "mib_permissive_mode": bool(values.get("mib_permissive_mode", False)),
+        "mib_upload_max_files": int(values.get("mib_upload_max_files", 500)),
+        "mib_upload_max_total_mb": int(values.get("mib_upload_max_total_mb", 128)),
+        "mib_upload_max_file_mb": int(values.get("mib_upload_max_file_mb", 16)),
+        "overview_refresh_interval_seconds": int(values.get("overview_refresh_interval_seconds", 5)),
+        "overview_event_limit": int(values.get("overview_event_limit", 8)),
         "mib_remote_sources": list(snap[_MIB_REMOTE_SOURCES_KEY]),
         # SET-12: persist the restart-required badge across navigation by
         # re-deriving it from the SET-01 autostart-vs-runtime state on load.
@@ -175,11 +185,21 @@ async def update_settings_app(
     normalized_sources, source_error = validate_remote_sources(raw_sources)
     if source_error is not None:
         raise HTTPException(status_code=400, detail=source_error)
+    if body.mib_upload_max_file_mb > body.mib_upload_max_total_mb:
+        raise HTTPException(
+            status_code=400,
+            detail="Per-file MIB upload size limit cannot exceed the total batch size limit.",
+        )
     try:
         app_settings.update_settings(
             {
                 "session_timeout_seconds": int(body.session_timeout),
                 "mib_permissive_mode": bool(body.mib_permissive_mode),
+                "mib_upload_max_files": int(body.mib_upload_max_files),
+                "mib_upload_max_total_mb": int(body.mib_upload_max_total_mb),
+                "mib_upload_max_file_mb": int(body.mib_upload_max_file_mb),
+                "overview_refresh_interval_seconds": int(body.overview_refresh_interval_seconds),
+                "overview_event_limit": int(body.overview_event_limit),
             }
         )
     except AppSettingsServiceError as exc:

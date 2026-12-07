@@ -555,3 +555,48 @@ def test_mib_routes_require_auth_and_translate_service_errors(isolated_db, monke
         asyncio.run(mibs_module.reload_mibs(user=get_current_user(_login_token())))
     assert excinfo.value.status_code == 400
     assert excinfo.value.detail == "reload failed"
+
+
+def test_upload_routes_honor_persisted_upload_limit_settings(isolated_db, monkeypatch):
+    from app.api.routes import mibs as mibs_module
+    from app.services.app_settings import AppSettingsService
+
+    settings = isolated_db["settings"]
+    token = _login_token()
+
+    # Tighten limits via AppSettingsService and verify immediate enforcement.
+    AppSettingsService(settings).update_settings(
+        {
+            "mib_upload_max_files": 2,
+            "mib_upload_max_file_mb": 1,
+            "mib_upload_max_total_mb": 1,
+        }
+    )
+
+    with pytest.raises(HTTPException) as exc_count:
+        asyncio.run(
+            mibs_module.validate_batch(
+                files=[
+                    DummyUploadFile("a.mib", b"A"),
+                    DummyUploadFile("b.mib", b"B"),
+                    DummyUploadFile("c.mib", b"C"),
+                ],
+                source_group=None,
+                user=get_current_user(token),
+            )
+        )
+    assert exc_count.value.status_code == 413
+    assert "2 file limit" in exc_count.value.detail
+
+    with pytest.raises(HTTPException) as exc_total:
+        asyncio.run(
+            mibs_module.upload_mibs(
+                files=[
+                    DummyUploadFile("a.mib", b"x" * (600 * 1024)),
+                    DummyUploadFile("b.mib", b"y" * (600 * 1024)),
+                ],
+                user=get_current_user(token),
+            )
+        )
+    assert exc_total.value.status_code == 413
+    assert "1 MiB total size limit" in exc_total.value.detail

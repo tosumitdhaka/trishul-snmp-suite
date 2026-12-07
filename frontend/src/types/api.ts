@@ -32,6 +32,11 @@ export interface AppSettings {
   session_timeout: number;
   mib_auto_fetch: boolean;
   mib_permissive_mode: boolean;
+  mib_upload_max_files?: number;
+  mib_upload_max_total_mb?: number;
+  mib_upload_max_file_mb?: number;
+  overview_refresh_interval_seconds?: number;
+  overview_event_limit?: number;
   mib_remote_sources: string[];
   restart_required?: boolean;
 }
