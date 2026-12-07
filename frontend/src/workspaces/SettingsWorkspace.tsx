@@ -39,6 +39,11 @@ export const SettingsWorkspace: React.FC = () => {
   const [sessionTimeoutSec, setSessionTimeoutSec] = useState(86400);
   const [mibAutoFetch, setMibAutoFetch] = useState(false);
   const [mibPermissiveMode, setMibPermissiveMode] = useState(false);
+  const [mibUploadMaxFiles, setMibUploadMaxFiles] = useState(500);
+  const [mibUploadMaxTotalMb, setMibUploadMaxTotalMb] = useState(128);
+  const [mibUploadMaxFileMb, setMibUploadMaxFileMb] = useState(16);
+  const [overviewRefreshSec, setOverviewRefreshSec] = useState(5);
+  const [overviewEventLimit, setOverviewEventLimit] = useState(8);
   const [remoteSourcesText, setRemoteSourcesText] = useState('');
   const [savedPrefs, setSavedPrefs] = useState<{
     autoStartSimulator: boolean;
@@ -46,6 +51,11 @@ export const SettingsWorkspace: React.FC = () => {
     sessionTimeoutSec: number;
     mibAutoFetch: boolean;
     mibPermissiveMode: boolean;
+    mibUploadMaxFiles: number;
+    mibUploadMaxTotalMb: number;
+    mibUploadMaxFileMb: number;
+    overviewRefreshSec: number;
+    overviewEventLimit: number;
     remoteSourcesText: string;
   } | null>(null);
   const [restartRequired, setRestartRequired] = useState(false);
@@ -63,6 +73,11 @@ export const SettingsWorkspace: React.FC = () => {
         sessionTimeoutSec: Number(cfg.session_timeout || 86400),
         mibAutoFetch: Boolean(cfg.mib_auto_fetch),
         mibPermissiveMode: Boolean(cfg.mib_permissive_mode),
+        mibUploadMaxFiles: Number(cfg.mib_upload_max_files ?? 500),
+        mibUploadMaxTotalMb: Number(cfg.mib_upload_max_total_mb ?? 128),
+        mibUploadMaxFileMb: Number(cfg.mib_upload_max_file_mb ?? 16),
+        overviewRefreshSec: Number(cfg.overview_refresh_interval_seconds ?? 5),
+        overviewEventLimit: Number(cfg.overview_event_limit ?? 8),
         remoteSourcesText: (cfg.mib_remote_sources || []).join('\n'),
       };
       setAutoStartSimulator(nextSnapshot.autoStartSimulator);
@@ -70,6 +85,11 @@ export const SettingsWorkspace: React.FC = () => {
       setSessionTimeoutSec(nextSnapshot.sessionTimeoutSec);
       setMibAutoFetch(nextSnapshot.mibAutoFetch);
       setMibPermissiveMode(nextSnapshot.mibPermissiveMode);
+      setMibUploadMaxFiles(nextSnapshot.mibUploadMaxFiles);
+      setMibUploadMaxTotalMb(nextSnapshot.mibUploadMaxTotalMb);
+      setMibUploadMaxFileMb(nextSnapshot.mibUploadMaxFileMb);
+      setOverviewRefreshSec(nextSnapshot.overviewRefreshSec);
+      setOverviewEventLimit(nextSnapshot.overviewEventLimit);
       setRemoteSourcesText(nextSnapshot.remoteSourcesText);
       setSavedPrefs(nextSnapshot);
       setRestartRequired(Boolean(cfg.restart_required));
@@ -94,6 +114,22 @@ export const SettingsWorkspace: React.FC = () => {
     return lines.map((line) => validateRemoteSourceUrl(line)).filter((e): e is string => Boolean(e));
   }, [remoteSourcesText]);
 
+  const uploadLimitError = useMemo(() => {
+    if (!Number.isFinite(mibUploadMaxFiles) || mibUploadMaxFiles < 1 || mibUploadMaxFiles > 2000) {
+      return 'Max upload files per batch must be between 1 and 2000.';
+    }
+    if (!Number.isFinite(mibUploadMaxTotalMb) || mibUploadMaxTotalMb < 1 || mibUploadMaxTotalMb > 512) {
+      return 'Max upload batch size must be between 1 and 512 MiB.';
+    }
+    if (!Number.isFinite(mibUploadMaxFileMb) || mibUploadMaxFileMb < 1 || mibUploadMaxFileMb > 64) {
+      return 'Max per-file upload size must be between 1 and 64 MiB.';
+    }
+    if (mibUploadMaxFileMb > mibUploadMaxTotalMb) {
+      return 'Per-file size limit cannot exceed the total batch size limit.';
+    }
+    return null;
+  }, [mibUploadMaxFiles, mibUploadMaxTotalMb, mibUploadMaxFileMb]);
+
   const isPrefsDirty = useMemo(() => {
     if (!savedPrefs) return false;
     return (
@@ -102,6 +138,11 @@ export const SettingsWorkspace: React.FC = () => {
       sessionTimeoutSec !== savedPrefs.sessionTimeoutSec ||
       mibAutoFetch !== savedPrefs.mibAutoFetch ||
       mibPermissiveMode !== savedPrefs.mibPermissiveMode ||
+      mibUploadMaxFiles !== savedPrefs.mibUploadMaxFiles ||
+      mibUploadMaxTotalMb !== savedPrefs.mibUploadMaxTotalMb ||
+      mibUploadMaxFileMb !== savedPrefs.mibUploadMaxFileMb ||
+      overviewRefreshSec !== savedPrefs.overviewRefreshSec ||
+      overviewEventLimit !== savedPrefs.overviewEventLimit ||
       remoteSourcesText !== savedPrefs.remoteSourcesText
     );
   }, [
@@ -111,6 +152,11 @@ export const SettingsWorkspace: React.FC = () => {
     sessionTimeoutSec,
     mibAutoFetch,
     mibPermissiveMode,
+    mibUploadMaxFiles,
+    mibUploadMaxTotalMb,
+    mibUploadMaxFileMb,
+    overviewRefreshSec,
+    overviewEventLimit,
     remoteSourcesText,
   ]);
 
@@ -161,6 +207,18 @@ export const SettingsWorkspace: React.FC = () => {
       notify('Session timeout must be between 60 and 86400 seconds', 'warning');
       return;
     }
+    if (uploadLimitError) {
+      notify(uploadLimitError, 'warning');
+      return;
+    }
+    if (overviewRefreshSec < 2 || overviewRefreshSec > 300 || !Number.isFinite(overviewRefreshSec)) {
+      notify('Overview refresh interval must be between 2 and 300 seconds', 'warning');
+      return;
+    }
+    if (overviewEventLimit < 1 || overviewEventLimit > 25 || !Number.isFinite(overviewEventLimit)) {
+      notify('Overview recent event limit must be between 1 and 25', 'warning');
+      return;
+    }
     if (remoteSourceErrors.length > 0) {
       notify(remoteSourceErrors[0], 'error');
       return;
@@ -178,6 +236,11 @@ export const SettingsWorkspace: React.FC = () => {
         session_timeout: Math.round(sessionTimeoutSec),
         mib_auto_fetch: mibAutoFetch,
         mib_permissive_mode: mibPermissiveMode,
+        mib_upload_max_files: Math.round(mibUploadMaxFiles),
+        mib_upload_max_total_mb: Math.round(mibUploadMaxTotalMb),
+        mib_upload_max_file_mb: Math.round(mibUploadMaxFileMb),
+        overview_refresh_interval_seconds: Math.round(overviewRefreshSec),
+        overview_event_limit: Math.round(overviewEventLimit),
         mib_remote_sources: sources,
       });
       const nextSnapshot = {
@@ -186,6 +249,11 @@ export const SettingsWorkspace: React.FC = () => {
         sessionTimeoutSec: Number(updated.session_timeout || 86400),
         mibAutoFetch: Boolean(updated.mib_auto_fetch),
         mibPermissiveMode: Boolean(updated.mib_permissive_mode),
+        mibUploadMaxFiles: Number(updated.mib_upload_max_files ?? 500),
+        mibUploadMaxTotalMb: Number(updated.mib_upload_max_total_mb ?? 128),
+        mibUploadMaxFileMb: Number(updated.mib_upload_max_file_mb ?? 16),
+        overviewRefreshSec: Number(updated.overview_refresh_interval_seconds ?? 5),
+        overviewEventLimit: Number(updated.overview_event_limit ?? 8),
         remoteSourcesText: (updated.mib_remote_sources || []).join('\n'),
       };
       setAutoStartSimulator(nextSnapshot.autoStartSimulator);
@@ -193,6 +261,11 @@ export const SettingsWorkspace: React.FC = () => {
       setSessionTimeoutSec(nextSnapshot.sessionTimeoutSec);
       setMibAutoFetch(nextSnapshot.mibAutoFetch);
       setMibPermissiveMode(nextSnapshot.mibPermissiveMode);
+      setMibUploadMaxFiles(nextSnapshot.mibUploadMaxFiles);
+      setMibUploadMaxTotalMb(nextSnapshot.mibUploadMaxTotalMb);
+      setMibUploadMaxFileMb(nextSnapshot.mibUploadMaxFileMb);
+      setOverviewRefreshSec(nextSnapshot.overviewRefreshSec);
+      setOverviewEventLimit(nextSnapshot.overviewEventLimit);
       setRemoteSourcesText(nextSnapshot.remoteSourcesText);
       setSavedPrefs(nextSnapshot);
       setRestartRequired(Boolean(updated.restart_required));
@@ -418,11 +491,138 @@ export const SettingsWorkspace: React.FC = () => {
                 )}
               </div>
 
+              <div className="pt-3 border-t border-[var(--tui-border-subtle)] space-y-2.5">
+                <div>
+                  <div className="text-xs font-medium text-[var(--tui-ink-primary)]">
+                    MIB upload limits
+                  </div>
+                  <div className="text-[11px] text-[var(--tui-ink-muted)]">
+                    Control batch file count and MiB caps enforced by MIB Manager uploads.
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label
+                      htmlFor="tui-mib-max-files"
+                      className="block text-[11px] font-medium text-[var(--tui-ink-secondary)] mb-1"
+                    >
+                      Max files / batch
+                    </label>
+                    <input
+                      id="tui-mib-max-files"
+                      type="number"
+                      min={1}
+                      max={2000}
+                      value={mibUploadMaxFiles}
+                      onChange={(e) => setMibUploadMaxFiles(Number(e.target.value))}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md bg-[var(--tui-bg-surface)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] tabular-nums"
+                    />
+                    <span className="text-[10px] font-mono text-[var(--tui-ink-muted)]">1..2000</span>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="tui-mib-max-total-mb"
+                      className="block text-[11px] font-medium text-[var(--tui-ink-secondary)] mb-1"
+                    >
+                      Max batch (MiB)
+                    </label>
+                    <input
+                      id="tui-mib-max-total-mb"
+                      type="number"
+                      min={1}
+                      max={512}
+                      value={mibUploadMaxTotalMb}
+                      onChange={(e) => setMibUploadMaxTotalMb(Number(e.target.value))}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md bg-[var(--tui-bg-surface)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] tabular-nums"
+                    />
+                    <span className="text-[10px] font-mono text-[var(--tui-ink-muted)]">1..512 MiB</span>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="tui-mib-max-file-mb"
+                      className="block text-[11px] font-medium text-[var(--tui-ink-secondary)] mb-1"
+                    >
+                      Max per-file (MiB)
+                    </label>
+                    <input
+                      id="tui-mib-max-file-mb"
+                      type="number"
+                      min={1}
+                      max={64}
+                      value={mibUploadMaxFileMb}
+                      onChange={(e) => setMibUploadMaxFileMb(Number(e.target.value))}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md bg-[var(--tui-bg-surface)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] tabular-nums"
+                    />
+                    <span className="text-[10px] font-mono text-[var(--tui-ink-muted)]">1..64 MiB</span>
+                  </div>
+                </div>
+                {uploadLimitError && (
+                  <p role="alert" className="text-[11px] text-[var(--tui-danger-ink)]">
+                    {uploadLimitError}
+                  </p>
+                )}
+              </div>
+
+              <div className="pt-3 border-t border-[var(--tui-border-subtle)] space-y-2.5">
+                <div>
+                  <div className="text-xs font-medium text-[var(--tui-ink-primary)]">
+                    Overview dashboard
+                  </div>
+                  <div className="text-[11px] text-[var(--tui-ink-muted)]">
+                    Tune polling cadence and recent notification stream size.
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="tui-overview-refresh"
+                      className="block text-[11px] font-medium text-[var(--tui-ink-secondary)] mb-1"
+                    >
+                      Refresh interval (seconds)
+                    </label>
+                    <input
+                      id="tui-overview-refresh"
+                      type="number"
+                      min={2}
+                      max={300}
+                      value={overviewRefreshSec}
+                      onChange={(e) => setOverviewRefreshSec(Number(e.target.value))}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md bg-[var(--tui-bg-surface)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] tabular-nums"
+                    />
+                    <span className="text-[10px] font-mono text-[var(--tui-ink-muted)]">2..300s</span>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="tui-overview-event-limit"
+                      className="block text-[11px] font-medium text-[var(--tui-ink-secondary)] mb-1"
+                    >
+                      Recent events limit
+                    </label>
+                    <input
+                      id="tui-overview-event-limit"
+                      type="number"
+                      min={1}
+                      max={25}
+                      value={overviewEventLimit}
+                      onChange={(e) => setOverviewEventLimit(Number(e.target.value))}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md bg-[var(--tui-bg-surface)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] tabular-nums"
+                    />
+                    <span className="text-[10px] font-mono text-[var(--tui-ink-muted)]">1..25 items</span>
+                  </div>
+                </div>
+              </div>
+
               <div className="pt-2 flex items-center justify-end gap-3">
                 {isPrefsDirty && <StatusLabel tone="warning" label="Unsaved changes" />}
                 <button
                   type="submit"
-                  disabled={!isPrefsDirty || savingApp || Boolean(loadError) || remoteSourceErrors.length > 0}
+                  disabled={
+                    !isPrefsDirty ||
+                    savingApp ||
+                    Boolean(loadError) ||
+                    Boolean(uploadLimitError) ||
+                    remoteSourceErrors.length > 0
+                  }
                   className="tui-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold cursor-pointer"
                 >
                   <Save className="w-3.5 h-3.5" />
