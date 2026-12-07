@@ -200,7 +200,7 @@ Available for fixed-scope engineering sprints, architecture reviews, and 48-hour
 - **SNMP simulation, walking & trap pipelines**: bespoke UDP agent responders, high-throughput walk/parse tooling, and trap/inform reception, replay, or BER decoding workflows via `trishul-snmp-lab`.
 - **Production deployment & portal embedding**: PostgreSQL + SSO/RBAC integration (`UserPrincipal`, `MibProvider`, `EventBus`), hardened Docker rollouts, and custom FCAPS UI embedding.
 
-Book a sprint or request support at [trishul-dev.com/hire](https://www.trishul-dev.com/hire) or email [sumitdhaka@trishul-dev.com](mailto:sumitdhaka@trishul-dev.com).
+Book a sprint or request support at [trishul-dev.com/hire](https://www.trishul-dev.com/hire) or email [sumit.dhaka@trishul-dev.com](mailto:sumit.dhaka@trishul-dev.com).
 
 ## License
 
