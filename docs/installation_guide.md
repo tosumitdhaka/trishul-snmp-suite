@@ -198,45 +198,6 @@ server {
 }
 ```
 
-## Legacy `1.4.1` Runtime
-
-If you need the pinned merged runtime from the `1.4.1` line, use the legacy
-installer:
-
-This section is intentional compatibility guidance. It is not the recommended
-`2.5.1` runtime path.
-
-```bash
-./install-trishul-snmp-suite-v1.4.1.sh up
-```
-
-That installer intentionally keeps the old runtime names:
-
-- container: `trishul-snmp`
-- volume: `trishul-snmp-data`
-
-Its default ports are shifted so it can run alongside the `2.5.1` installer on
-the same host:
-
-- app UI: `http://localhost:8081`
-- SNMP: `2161/udp`
-- traps: `2162/udp`
-
-Useful legacy examples:
-
-```bash
-./install-trishul-snmp-suite-v1.4.1.sh up-cached
-./install-trishul-snmp-suite-v1.4.1.sh up --platform linux/arm64
-./install-trishul-snmp-suite-v1.4.1.sh up-cached --image ghcr.io/tosumitdhaka/trishul-snmp-suite:1.4.1
-APP_PORT=9081 ./install-trishul-snmp-suite-v1.4.1.sh up-cached
-```
-
-Notes:
-
-- `up-cached` uses an already-pulled local image instead of pulling again
-- `--platform` tells Docker which manifest to pull or run for the pinned `1.4.1` image
-- the same `TRISHUL_IMAGE`, `DOCKER_PLATFORM`, and `TRISHUL_DOCKER_PLATFORM` environment variables work here as well
-
 ## First Login
 
 After installation:
@@ -284,8 +245,8 @@ If you are upgrading from an older `1.x` split or early merged runtime:
 
 1. Take a full backup of your existing Docker volume (`trishul-snmp-data`) before
    starting `2.5.1`.
-2. Keep the legacy container and volume intact if you need side-by-side rollback
-   via `./install-trishul-snmp-suite-v1.4.1.sh up-cached`.
+2. Keep the legacy container and volume intact if you need rollback (the pinned
+   `1.4.1` installer remains available from the `v1.4.1` git tag).
 3. Install and start `2.5.1` with `./install-trishul-snmp-suite.sh up`, which
    uses the dedicated `trishul-snmp-suite-data` volume.
 4. Re-upload any custom vendor MIB files through `MIB Manager` so they are
