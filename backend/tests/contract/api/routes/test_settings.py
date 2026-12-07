@@ -33,6 +33,11 @@ def test_settings_routes_manage_session_and_app_preferences(isolated_db, monkeyp
     default_settings = asyncio.run(settings_module.get_settings_app(user=get_current_user(token)))
     assert default_settings["session_timeout"] == 3600
     assert default_settings["mib_permissive_mode"] is False
+    assert default_settings["mib_upload_max_files"] == 500
+    assert default_settings["mib_upload_max_total_mb"] == 128
+    assert default_settings["mib_upload_max_file_mb"] == 16
+    assert default_settings["overview_refresh_interval_seconds"] == 5
+    assert default_settings["overview_event_limit"] == 8
     assert default_settings["mib_remote_sources"] == []
 
     updated_settings = asyncio.run(
@@ -381,3 +386,41 @@ def test_shell_health_probe_returns_ok():
     from app.api.routes import settings as settings_module
 
     assert settings_module.shell_health_probe() == {"status": "ok"}
+
+
+def test_settings_app_persists_upload_limits_and_rejects_file_exceeding_total(isolated_db):
+    from app.api.routes import settings as settings_module
+
+    del isolated_db
+    token = _login(settings_module)["token"]
+
+    updated = asyncio.run(
+        settings_module.update_settings_app(
+            settings_module.SettingsBody(
+                mib_upload_max_files=800,
+                mib_upload_max_total_mb=256,
+                mib_upload_max_file_mb=32,
+                overview_refresh_interval_seconds=10,
+                overview_event_limit=15,
+            ),
+            user=get_current_user(token),
+        )
+    )
+    assert updated["mib_upload_max_files"] == 800
+    assert updated["mib_upload_max_total_mb"] == 256
+    assert updated["mib_upload_max_file_mb"] == 32
+    assert updated["overview_refresh_interval_seconds"] == 10
+    assert updated["overview_event_limit"] == 15
+
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(
+            settings_module.update_settings_app(
+                settings_module.SettingsBody(
+                    mib_upload_max_total_mb=8,
+                    mib_upload_max_file_mb=16,
+                ),
+                user=get_current_user(token),
+            )
+        )
+    assert excinfo.value.status_code == 400
+    assert "total batch size limit" in excinfo.value.detail
