@@ -1,101 +1,162 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg width="1280" height="640" viewBox="0 0 1280 640" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc">
-  <title id="title">Trishul SNMP Suite cover</title>
-  <desc id="desc">A repository cover using the real dashboard screenshot faded into a dark left panel with product details and page labels.</desc>
+  <title id="title">Trishul SNMP Suite v2.5.1</title>
+  <desc id="desc">Trishul SNMP Suite v2.5.1 banner featuring the amber trident emblem, product tagline, workspace pills, and a dark-mode SNMP workbench preview.</desc>
   <defs>
-    <linearGradient id="overallTint" x1="0" y1="0" x2="1280" y2="640" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#081120" stop-opacity="0.22"/>
-      <stop offset="1" stop-color="#0B1630" stop-opacity="0.12"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="1280" y2="640" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0B0D12"/>
+      <stop offset="0.55" stop-color="#0F1420"/>
+      <stop offset="1" stop-color="#111827"/>
     </linearGradient>
-    <linearGradient id="leftFade" x1="0" y1="0" x2="860" y2="0" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#06101E" stop-opacity="0.98"/>
-      <stop offset="0.46" stop-color="#071120" stop-opacity="0.95"/>
-      <stop offset="0.70" stop-color="#071120" stop-opacity="0.72"/>
-      <stop offset="0.88" stop-color="#071120" stop-opacity="0.18"/>
-      <stop offset="1" stop-color="#071120" stop-opacity="0"/>
-    </linearGradient>
-    <radialGradient id="topGlow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(1036 92) rotate(90) scale(190 300)">
-      <stop offset="0" stop-color="#40D8FF" stop-opacity="0.18"/>
-      <stop offset="0.50" stop-color="#40D8FF" stop-opacity="0.07"/>
-      <stop offset="1" stop-color="#40D8FF" stop-opacity="0"/>
+    <radialGradient id="amberGlow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(148 134) rotate(90) scale(165 165)">
+      <stop offset="0" stop-color="#F59E0B" stop-opacity="0.30"/>
+      <stop offset="0.55" stop-color="#D97706" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#D97706" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="amberGlow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(158 118) rotate(90) scale(138 138)">
-      <stop offset="0" stop-color="#FFB84D" stop-opacity="0.32"/>
-      <stop offset="0.52" stop-color="#FF9B3A" stop-opacity="0.12"/>
-      <stop offset="1" stop-color="#FF9B3A" stop-opacity="0"/>
+    <radialGradient id="cyanGlow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(1060 110) rotate(90) scale(240 340)">
+      <stop offset="0" stop-color="#10B981" stop-opacity="0.14"/>
+      <stop offset="0.55" stop-color="#38BDF8" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#0B0D12" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="tridentGradient" x1="32" y1="2" x2="32" y2="62" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#FFD978"/>
-      <stop offset="0.42" stop-color="#FFB84D"/>
-      <stop offset="1" stop-color="#FF8A3D"/>
+    <linearGradient id="tridentGrad" x1="32" y1="2" x2="32" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FDE68A"/>
+      <stop offset="0.45" stop-color="#F59E0B"/>
+      <stop offset="1" stop-color="#D97706"/>
     </linearGradient>
-    <linearGradient id="cardFill" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#121D33" stop-opacity="0.92"/>
-      <stop offset="1" stop-color="#0D1628" stop-opacity="0.86"/>
+    <linearGradient id="panelBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#151C2C" stop-opacity="0.96"/>
+      <stop offset="1" stop-color="#0E131F" stop-opacity="0.96"/>
     </linearGradient>
+    <linearGradient id="pillBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#172033"/>
+      <stop offset="1" stop-color="#101726"/>
+    </linearGradient>
+    <linearGradient id="amberLine" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#F59E0B"/>
+      <stop offset="1" stop-color="#FBBF24"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#FFFFFF" stroke-opacity="0.025" stroke-width="1"/>
+    </pattern>
   </defs>
 
-  <image href="snips/dashboard.png" x="-36" y="-28" width="1360" height="676" preserveAspectRatio="xMidYMid slice"/>
-  <rect width="1280" height="640" fill="url(#overallTint)"/>
-  <rect width="900" height="640" fill="url(#leftFade)"/>
-  <circle cx="1036" cy="92" r="300" fill="url(#topGlow)"/>
-  <circle cx="158" cy="118" r="138" fill="url(#amberGlow)"/>
+  <!-- Canvas -->
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <rect width="1280" height="640" fill="url(#grid)"/>
+  <circle cx="148" cy="134" r="165" fill="url(#amberGlow)"/>
+  <circle cx="1060" cy="110" r="320" fill="url(#cyanGlow)"/>
 
-  <g opacity="0.18">
-    <path d="M88 92L198 136L344 112L486 174L638 142L772 190" stroke="#93A9CA" stroke-width="2" stroke-dasharray="6 8"/>
-    <circle cx="88" cy="92" r="7" fill="#A9BEDD"/>
-    <circle cx="198" cy="136" r="7" fill="#A9BEDD"/>
-    <circle cx="344" cy="112" r="7" fill="#A9BEDD"/>
-    <circle cx="486" cy="174" r="7" fill="#A9BEDD"/>
-    <circle cx="638" cy="142" r="7" fill="#A9BEDD"/>
-    <circle cx="772" cy="190" r="7" fill="#A9BEDD"/>
+  <!-- Right-side sleek dark-mode workbench card -->
+  <g transform="translate(744 68)">
+    <!-- Window shell -->
+    <rect x="0" y="0" width="472" height="504" rx="18" fill="url(#panelBg)" stroke="#263147" stroke-width="1.5"/>
+    <!-- Topbar -->
+    <rect x="0" y="0" width="472" height="46" rx="18" fill="#131926"/>
+    <rect x="0" y="28" width="472" height="18" fill="#131926"/>
+    <line x1="0" y1="46" x2="472" y2="46" stroke="#232D42" stroke-width="1"/>
+    <circle cx="24" cy="23" r="5" fill="#EF4444" fill-opacity="0.75"/>
+    <circle cx="42" cy="23" r="5" fill="#F59E0B" fill-opacity="0.80"/>
+    <circle cx="60" cy="23" r="5" fill="#10B981" fill-opacity="0.80"/>
+    <text x="84" y="28" fill="#94A3B8" font-family="Inter, Segoe UI, Ubuntu, sans-serif" font-size="13" font-weight="600">Trishul / Overview · Live runtimes &amp; telemetry</text>
+    <!-- Live pill -->
+    <rect x="394" y="12" width="60" height="22" rx="11" fill="#064E3B" stroke="#10B981" stroke-opacity="0.45"/>
+    <circle cx="408" cy="23" r="3.5" fill="#34D399"/>
+    <text x="418" y="27" fill="#A7F3D0" font-family="Inter, Segoe UI, Ubuntu, sans-serif" font-size="11.5" font-weight="600">Live</text>
+
+    <!-- Runtime status cards row -->
+    <rect x="22" y="66" width="208" height="84" rx="12" fill="#0E131F" stroke="#243047"/>
+    <text x="38" y="92" fill="#E2E8F0" font-family="Inter, Segoe UI, Ubuntu, sans-serif" font-size="13.5" font-weight="600">SNMP Simulator</text>
+    <rect x="156" y="77" width="60" height="20" rx="10" fill="#064E3B"/>
+    <text x="167" y="91" fill="#34D399" font-family="Inter, Segoe UI, Ubuntu, sans-serif" font-size="11" font-weight="600">Online</text>
+    <text x="38" y="114" fill="#64748B" font-family="JetBrains Mono, monospace" font-size="11.5">UDP 1061 · 0.77 ms GET</text>
+    <rect x="38" y="126" width="176" height="6" rx="3" fill="#1E293B"/>
+    <rect x="38" y="126" width="132" height="6" rx="3" fill="url(#amberLine)"/>
+
+    <rect x="242" y="66" width="208" height="84" rx="12" fill="#0E131F" stroke="#243047"/>
+    <text x="258" y="92" fill="#E2E8F0" font-family="Inter, Segoe UI, Ubuntu, sans-serif" font-size="13.5" font-weight="600">Trap Receiver</text>
+    <rect x="376" y="77" width="60" height="20" rx="10" fill="#064E3B"/>
+    <text x="387" y="91" fill="#34D399" font-family="Inter, Segoe UI, Ubuntu, sans-serif" font-size="11" font-weight="600">Online</text>
+    <text x="258" y="114" fill="#64748B" font-family="JetBrains Mono, monospace" font-size="11.5">UDP 1162 · BER Decode</text>
+    <rect x="258" y="126" width="176" height="6" rx="3" fill="#1E293B"/>
+    <rect x="258" y="126" width="108" height="6" rx="3" fill="#10B981"/>
+
+    <!-- Throughput / telemetry chart card -->
+    <rect x="22" y="166" width="428" height="142" rx="12" fill="#0E131F" stroke="#243047"/>
+    <text x="38" y="192" fill="#94A3B8" font-family="Inter, Segoe UI, Ubuntu, sans-serif" font-size="12" font-weight="600">SNMP WALK THROUGHPUT</text>
+    <text x="38" y="220" fill="#F8FAFC" font-family="Inter, Segoe UI, Ubuntu, sans-serif" font-size="24" font-weight="700">26,270 <tspan fill="#F59E0B" font-size="14" font-weight="600">OIDs / sec</tspan></text>
+    <text x="308" y="192" fill="#34D399" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600">7.6× vs v2.3</text>
+    <!-- Sparkline -->
+    <path d="M38 286 L78 274 L118 279 L158 260 L198 264 L238 248 L278 254 L318 238 L358 242 L398 228 L434 232" stroke="#F59E0B" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M38 292 L78 286 L118 288 L158 278 L198 282 L238 272 L278 274 L318 264 L358 268 L398 258 L434 260" stroke="#10B981" stroke-width="2" stroke-opacity="0.75" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- MIB & OID preview card -->
+    <rect x="22" y="324" width="428" height="158" rx="12" fill="#0E131F" stroke="#243047"/>
+    <text x="38" y="350" fill="#94A3B8" font-family="Inter, Segoe UI, Ubuntu, sans-serif" font-size="12" font-weight="600">MIB BUNDLE &amp; LIVE STREAM</text>
+    <text x="38" y="378" fill="#FBBF24" font-family="JetBrains Mono, monospace" font-size="12.5">IF-MIB::ifOperStatus.1</text>
+    <text x="278" y="378" fill="#34D399" font-family="JetBrains Mono, monospace" font-size="12.5">up(1)</text>
+    <line x1="38" y1="392" x2="434" y2="392" stroke="#1E293B"/>
+    <text x="38" y="414" fill="#CBD5E1" font-family="JetBrains Mono, monospace" font-size="12.5">SNMPv2-MIB::sysUpTime.0</text>
+    <text x="278" y="414" fill="#94A3B8" font-family="JetBrains Mono, monospace" font-size="12.5">42d 07:18:04</text>
+    <line x1="38" y1="428" x2="434" y2="428" stroke="#1E293B"/>
+    <text x="38" y="450" fill="#CBD5E1" font-family="JetBrains Mono, monospace" font-size="12.5">TRAP IF-MIB::linkDown</text>
+    <text x="278" y="450" fill="#F59E0B" font-family="JetBrains Mono, monospace" font-size="12.5">127.0.0.1:1162</text>
   </g>
 
-  <g transform="translate(82 72) scale(1.55)">
-    <path d="M57 24.6C54 17.4 44.8 8.7 44.8 8.7S47.8 16.1 45.6 26L49.1 23C49.1 23 52.4 24.4 52.8 28C53.3 32.4 50.8 38.6 50.8 38.6C50.8 38.6 45.3 36.9 36.9 37L33.9 17.4L41.1 22.1L32 2L22.9 22.1L30.1 17.4L27.1 37C18.7 36.9 13.2 38.6 13.2 38.6C13.2 38.6 10.7 32.4 11.2 28C11.6 24.5 14.9 23 14.9 23L18.4 26C16.2 16.2 19.2 8.7 19.2 8.7S10 17.4 7 24.6C3.9 32 2 40.8 2 40.8L8.4 46.7C8.4 46.7 14 45 18.4 44.7C22.5 44.4 27.3 44.3 27.3 44.3L26.7 53L32 62L37.3 53L36.7 44.3C36.7 44.3 41.5 44.4 45.6 44.7C49.9 45 55.6 46.7 55.6 46.7L62 40.8C62 40.8 60.1 32 57 24.6Z" fill="url(#tridentGradient)"/>
-  </g>
-  <text x="72" y="246" fill="#F7FAFF" font-family="Ubuntu Sans, Ubuntu, Liberation Sans, sans-serif" font-size="74" font-weight="700">Trishul</text>
-  <text x="72" y="310" fill="#F7FAFF" font-family="Ubuntu Sans, Ubuntu, Liberation Sans, sans-serif" font-size="74" font-weight="700">SNMP Suite</text>
-
-  <text x="72" y="368" fill="#C8D2E5" font-family="Ubuntu Sans, Ubuntu, Liberation Sans, sans-serif" font-size="27" font-weight="400">SNMP lab for browsing, simulation, walks, traps,</text>
-  <text x="72" y="402" fill="#C8D2E5" font-family="Ubuntu Sans, Ubuntu, Liberation Sans, sans-serif" font-size="27" font-weight="400">exports, and real vendor MIB workflows.</text>
-
-  <g transform="translate(72 444)">
-    <rect width="402" height="40" rx="20" fill="url(#cardFill)" stroke="#E7B35E" stroke-opacity="0.22"/>
-    <circle cx="22" cy="20" r="7" fill="#FFB84D"/>
-    <text x="42" y="26" fill="#F7FAFF" font-family="Ubuntu Sans, Ubuntu, Liberation Sans, sans-serif" font-size="17" font-weight="600">Reliable MIB compilation</text>
+  <!-- Left Hero Branding -->
+  <g transform="translate(76 74) scale(1.65)">
+    <path d="M57 24.6C54 17.4 44.8 8.7 44.8 8.7S47.8 16.1 45.6 26L49.1 23C49.1 23 52.4 24.4 52.8 28C53.3 32.4 50.8 38.6 50.8 38.6C50.8 38.6 45.3 36.9 36.9 37L33.9 17.4L41.1 22.1L32 2L22.9 22.1L30.1 17.4L27.1 37C18.7 36.9 13.2 38.6 13.2 38.6C13.2 38.6 10.7 32.4 11.2 28C11.6 24.5 14.9 23 14.9 23L18.4 26C16.2 16.2 19.2 8.7 19.2 8.7S10 17.4 7 24.6C3.9 32 2 40.8 2 40.8L8.4 46.7C8.4 46.7 14 45 18.4 44.7C22.5 44.4 27.3 44.3 27.3 44.3L26.7 53L32 62L37.3 53L36.7 44.3C36.7 44.3 41.5 44.4 45.6 44.7C49.9 45 55.6 46.7 55.6 46.7L62 40.8C62 40.8 60.1 32 57 24.6Z" fill="url(#tridentGrad)"/>
   </g>
 
-  <g transform="translate(72 492)">
-    <rect width="370" height="40" rx="20" fill="url(#cardFill)" stroke="#52C7FF" stroke-opacity="0.22"/>
-    <circle cx="22" cy="20" r="7" fill="#34D3FF"/>
-    <text x="42" y="26" fill="#F7FAFF" font-family="Ubuntu Sans, Ubuntu, Liberation Sans, sans-serif" font-size="17" font-weight="600">In-process SNMP runtime</text>
+  <!-- Version pill next to Trident -->
+  <g transform="translate(206 108)">
+    <rect width="92" height="32" rx="16" fill="#2A1D08" stroke="#F59E0B" stroke-opacity="0.7" stroke-width="1.5"/>
+    <text x="46" y="21" text-anchor="middle" fill="#FCD34D" font-family="JetBrains Mono, monospace" font-size="14" font-weight="700">v2.5.1</text>
   </g>
 
-  <g transform="translate(72 548)">
-    <rect width="118" height="36" rx="18" fill="url(#cardFill)" stroke="#B9C8E4" stroke-opacity="0.16"/>
-    <text x="26" y="24" fill="#F7FAFF" font-family="Ubuntu Sans, Ubuntu, Liberation Sans, sans-serif" font-size="16" font-weight="600">Dashboard</text>
-  </g>
-  <g transform="translate(204 548)">
-    <rect width="116" height="36" rx="18" fill="url(#cardFill)" stroke="#B9C8E4" stroke-opacity="0.16"/>
-    <text x="28" y="24" fill="#F7FAFF" font-family="Ubuntu Sans, Ubuntu, Liberation Sans, sans-serif" font-size="16" font-weight="600">Simulator</text>
-  </g>
-  <g transform="translate(334 548)">
-    <rect width="138" height="36" rx="18" fill="url(#cardFill)" stroke="#B9C8E4" stroke-opacity="0.16"/>
-    <text x="24" y="24" fill="#F7FAFF" font-family="Ubuntu Sans, Ubuntu, Liberation Sans, sans-serif" font-size="16" font-weight="600">Walk &amp; Parse</text>
+  <!-- Title -->
+  <text x="72" y="254" fill="#F8FAFC" font-family="Inter, Segoe UI, Ubuntu, sans-serif" font-size="64" font-weight="800" letter-spacing="-1">Trishul</text>
+  <text x="72" y="320" fill="#F8FAFC" font-family="Inter, Segoe UI, Ubuntu, sans-serif" font-size="64" font-weight="800" letter-spacing="-1">SNMP Suite</text>
+
+  <!-- Subtitle -->
+  <text x="72" y="376" fill="#CBD5E1" font-family="Inter, Segoe UI, Ubuntu, sans-serif" font-size="23" font-weight="400">Self-hosted SNMP Lab, MIB Manager &amp; Telemetry</text>
+  <text x="72" y="408" fill="#CBD5E1" font-family="Inter, Segoe UI, Ubuntu, sans-serif" font-size="23" font-weight="400">Workbench — FastAPI · React 19 · Pure Python</text>
+
+  <!-- Stack highlight strip -->
+  <g transform="translate(72 446)">
+    <rect width="468" height="40" rx="20" fill="url(#pillBg)" stroke="#F59E0B" stroke-opacity="0.28"/>
+    <circle cx="22" cy="20" r="6" fill="#F59E0B"/>
+    <text x="40" y="25" fill="#F1F5F9" font-family="Inter, Segoe UI, Ubuntu, sans-serif" font-size="15.5" font-weight="600">Embeddable trishul-mib-manager + trishul-snmp-lab</text>
   </g>
 
-  <g transform="translate(72 592)">
-    <rect width="126" height="36" rx="18" fill="url(#cardFill)" stroke="#B9C8E4" stroke-opacity="0.16"/>
-    <text x="22" y="24" fill="#F7FAFF" font-family="Ubuntu Sans, Ubuntu, Liberation Sans, sans-serif" font-size="16" font-weight="600">MIB Browser</text>
+  <!-- Workspace pills row 1 -->
+  <g transform="translate(72 510)">
+    <rect width="108" height="36" rx="18" fill="url(#pillBg)" stroke="#334155"/>
+    <text x="54" y="23" text-anchor="middle" fill="#E2E8F0" font-family="Inter, Segoe UI, Ubuntu, sans-serif" font-size="14.5" font-weight="600">Overview</text>
   </g>
-  <g transform="translate(212 592)">
-    <rect width="78" height="36" rx="18" fill="url(#cardFill)" stroke="#B9C8E4" stroke-opacity="0.16"/>
-    <text x="24" y="24" fill="#F7FAFF" font-family="Ubuntu Sans, Ubuntu, Liberation Sans, sans-serif" font-size="16" font-weight="600">Traps</text>
+  <g transform="translate(192 510)">
+    <rect width="114" height="36" rx="18" fill="url(#pillBg)" stroke="#334155"/>
+    <text x="57" y="23" text-anchor="middle" fill="#E2E8F0" font-family="Inter, Segoe UI, Ubuntu, sans-serif" font-size="14.5" font-weight="600">Simulator</text>
   </g>
-  <g transform="translate(304 592)">
-    <rect width="126" height="36" rx="18" fill="url(#cardFill)" stroke="#B9C8E4" stroke-opacity="0.16"/>
-    <text x="18" y="24" fill="#F7FAFF" font-family="Ubuntu Sans, Ubuntu, Liberation Sans, sans-serif" font-size="16" font-weight="600">MIB Manager</text>
+  <g transform="translate(318 510)">
+    <rect width="136" height="36" rx="18" fill="url(#pillBg)" stroke="#334155"/>
+    <text x="68" y="23" text-anchor="middle" fill="#E2E8F0" font-family="Inter, Segoe UI, Ubuntu, sans-serif" font-size="14.5" font-weight="600">Walk &amp; Parse</text>
+  </g>
+  <g transform="translate(466 510)">
+    <rect width="84" height="36" rx="18" fill="url(#pillBg)" stroke="#334155"/>
+    <text x="42" y="23" text-anchor="middle" fill="#E2E8F0" font-family="Inter, Segoe UI, Ubuntu, sans-serif" font-size="14.5" font-weight="600">Traps</text>
   </g>
 
+  <!-- Workspace pills row 2 -->
+  <g transform="translate(72 558)">
+    <rect width="130" height="36" rx="18" fill="url(#pillBg)" stroke="#334155"/>
+    <text x="65" y="23" text-anchor="middle" fill="#E2E8F0" font-family="Inter, Segoe UI, Ubuntu, sans-serif" font-size="14.5" font-weight="600">MIB Browser</text>
+  </g>
+  <g transform="translate(214 558)">
+    <rect width="132" height="36" rx="18" fill="url(#pillBg)" stroke="#334155"/>
+    <text x="66" y="23" text-anchor="middle" fill="#E2E8F0" font-family="Inter, Segoe UI, Ubuntu, sans-serif" font-size="14.5" font-weight="600">MIB Manager</text>
+  </g>
+  <g transform="translate(358 558)">
+    <rect width="192" height="36" rx="18" fill="url(#pillBg)" stroke="#10B981" stroke-opacity="0.35"/>
+    <text x="96" y="23" text-anchor="middle" fill="#A7F3D0" font-family="Inter, Segoe UI, Ubuntu, sans-serif" font-size="14.5" font-weight="600">SQLite &amp; PostgreSQL</text>
+  </g>
 </svg>
