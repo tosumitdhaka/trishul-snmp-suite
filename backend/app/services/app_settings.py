@@ -179,6 +179,36 @@ class AppSettingsService:
                 "type": "boolean",
                 "default": False,
             },
+            "mib_upload_max_files": {
+                "label": "MIB upload max files per batch",
+                "description": "Maximum number of MIB source files accepted in a single upload batch.",
+                "category": "mibs",
+                "type": "integer",
+                "default": 500,
+                "min": 1,
+                "max": 2000,
+                "step": 1,
+            },
+            "mib_upload_max_total_mb": {
+                "label": "MIB upload max batch size (MiB)",
+                "description": "Maximum combined size in MiB across all files in a single upload batch.",
+                "category": "mibs",
+                "type": "integer",
+                "default": 128,
+                "min": 1,
+                "max": 512,
+                "step": 1,
+            },
+            "mib_upload_max_file_mb": {
+                "label": "MIB upload max file size (MiB)",
+                "description": "Maximum size in MiB allowed for an individual uploaded MIB file.",
+                "category": "mibs",
+                "type": "integer",
+                "default": 16,
+                "min": 1,
+                "max": 64,
+                "step": 1,
+            },
         }
 
     def list_settings(self) -> dict[str, Any]:

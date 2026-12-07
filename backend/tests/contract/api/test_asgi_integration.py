@@ -104,10 +104,12 @@ def test_asgi_auth_websocket_lifecycle_and_origin_enforcement(isolated_db, monke
         )
         assert dep_resp.status_code == 400
 
-        # Batch upload exceeding 200 files returns 413.
+        # Batch upload exceeding configured file limit returns 413.
+        from app.api.routes.mibs import MAX_UPLOAD_FILE_COUNT
+
         too_many_files = [
             ("files", (f"M{i}.mib", b"M DEFINITIONS ::= BEGIN END\n", "text/plain"))
-            for i in range(201)
+            for i in range(MAX_UPLOAD_FILE_COUNT + 1)
         ]
         batch_resp = client.post(
             "/api/mibs/validate-batch",
