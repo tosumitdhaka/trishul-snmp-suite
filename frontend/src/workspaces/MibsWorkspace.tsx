@@ -14,6 +14,7 @@ import {
   Layers,
   Loader2,
   Package,
+  Plus,
   RefreshCw,
   RotateCcw,
   Search,
@@ -288,10 +289,21 @@ export const MibsWorkspace: React.FC = () => {
   }, [pendingFiles, uploadGroup, notify]);
 
   const handleStageFiles = (fileList: FileList | File[]) => {
-    const arr = Array.from(fileList);
-    if (arr.length === 0) return;
-    setPendingFiles(arr);
+    const incoming = Array.from(fileList);
+    if (incoming.length === 0) return;
+    setPendingFiles((prev) => {
+      if (prev.length === 0) return incoming;
+      const byName = new Map(prev.map((file) => [file.name, file]));
+      for (const file of incoming) {
+        byName.set(file.name, file);
+      }
+      return Array.from(byName.values());
+    });
     setUploadDrawerOpen(true);
+  };
+
+  const handleRemovePendingFile = (filename: string) => {
+    setPendingFiles((prev) => prev.filter((file) => file.name !== filename));
   };
 
   const handleCommitUpload = async (compileMode: 'full' | 'partial') => {
@@ -1470,11 +1482,13 @@ export const MibsWorkspace: React.FC = () => {
             <div className="flex items-end">
               <button
                 type="button"
+                disabled={uploading}
                 onClick={() => fileInputRef.current?.click()}
-                className="w-full px-3 py-1.5 text-xs font-medium rounded-md border border-[var(--tui-border-control)] bg-[var(--tui-bg-subtle)] text-[var(--tui-ink-primary)] hover:bg-[var(--tui-bg-hover)] cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[var(--tui-border-control)] bg-[var(--tui-bg-subtle)] text-[var(--tui-ink-primary)] hover:bg-[var(--tui-bg-hover)] disabled:opacity-50 cursor-pointer"
               >
+                <Plus className="w-3.5 h-3.5" />
                 {pendingFiles.length > 0
-                  ? `Replace Selection (${pendingFiles.length} files)`
+                  ? `Add Files (${pendingFiles.length} selected)`
                   : 'Select MIB Files'}
               </button>
             </div>
@@ -1484,6 +1498,29 @@ export const MibsWorkspace: React.FC = () => {
             <div className="flex items-center gap-2 text-xs text-[var(--tui-ink-muted)] py-4">
               <Loader2 className="w-4 h-4 animate-spin text-[var(--tui-brand)]" />
               Validating SMI headers &amp; IMPORTS...
+            </div>
+          )}
+
+          {!validating && !validation && pendingFiles.length > 0 && (
+            <div className="divide-y divide-[var(--tui-border-subtle)] border border-[var(--tui-border-default)] rounded-lg overflow-hidden">
+              {pendingFiles.map((file) => (
+                <div
+                  key={file.name}
+                  className="px-3 py-2 text-xs flex items-center justify-between gap-2 bg-[var(--tui-bg-surface)]"
+                >
+                  <span className="font-mono text-[var(--tui-ink-primary)] truncate">{file.name}</span>
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    aria-label={`Remove ${file.name}`}
+                    title={`Remove ${file.name}`}
+                    onClick={() => handleRemovePendingFile(file.name)}
+                    className="p-1 rounded text-[var(--tui-ink-muted)] hover:text-[var(--tui-danger-ink)] hover:bg-[var(--tui-danger-soft)] disabled:opacity-50 cursor-pointer transition-colors shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
             </div>
           )}
 
@@ -1548,12 +1585,24 @@ export const MibsWorkspace: React.FC = () => {
                       <span className="font-mono font-semibold text-[var(--tui-ink-primary)] truncate">
                         {f.mib_name || 'Unknown'} ({f.storage_name || f.filename})
                       </span>
-                      <StatusLabel
-                        tone={f.valid && (!f.missing_deps || f.missing_deps.length === 0) ? 'success' : 'danger'}
-                        label={
-                          f.valid && (!f.missing_deps || f.missing_deps.length === 0) ? 'READY' : 'BLOCKED'
-                        }
-                      />
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <StatusLabel
+                          tone={f.valid && (!f.missing_deps || f.missing_deps.length === 0) ? 'success' : 'danger'}
+                          label={
+                            f.valid && (!f.missing_deps || f.missing_deps.length === 0) ? 'READY' : 'BLOCKED'
+                          }
+                        />
+                        <button
+                          type="button"
+                          disabled={uploading}
+                          aria-label={`Remove ${f.filename}`}
+                          title={`Remove ${f.filename}`}
+                          onClick={() => handleRemovePendingFile(f.filename)}
+                          className="p-1 rounded text-[var(--tui-ink-muted)] hover:text-[var(--tui-danger-ink)] hover:bg-[var(--tui-danger-soft)] disabled:opacity-50 cursor-pointer transition-colors"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
                     {f.duplicate_resolution && f.duplicate_resolution.resolution_status && (
                       <p className="text-[11px] font-mono text-[var(--tui-warning-ink)]">
