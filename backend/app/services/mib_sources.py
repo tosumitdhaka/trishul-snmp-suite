@@ -89,12 +89,21 @@ class ShellMibSourceService:
 
         for filename, content in uploaded:
             suffix = Path(filename).suffix.lower()
-            valid = suffix in _SUPPORTED_MIB_EXTENSIONS
+            extension_valid = suffix in _SUPPORTED_MIB_EXTENSIONS
             text = content.decode("utf-8", errors="ignore")
             safe_name = Path(filename).name
+            has_definitions_header = bool(_MIB_DEFINITIONS_RE.search(text))
+            valid = extension_valid and has_definitions_header
+            errors: list[str] = []
+            if not extension_valid:
+                errors.append("Unsupported file extension.")
+            elif not has_definitions_header:
+                errors.append(
+                    "Missing 'DEFINITIONS ::= BEGIN' module header — not a valid ASN.1 MIB file."
+                )
             mib_name = self.extract_mib_name(filename, text)
             storage_name = self.storage_file_name(filename, mib_name)
-            imports = self.extract_imported_modules(text)
+            imports = self.extract_imported_modules(text) if has_definitions_header else []
             target_relative_path = (
                 (Path(target_group) / storage_name).as_posix() if storage_name else ""
             )
@@ -109,10 +118,10 @@ class ShellMibSourceService:
                     "source_group": target_group,
                     "target_relative_path": target_relative_path,
                     "will_replace": bool(storage_name and (target_dir / storage_name).exists()),
-                    "errors": [] if valid else ["Unsupported file extension."],
+                    "errors": errors,
                 }
             )
-            if mib_name:
+            if valid and mib_name:
                 batch_names.append(mib_name)
 
         available_with_batch = set(available_names)
@@ -227,7 +236,7 @@ class ShellMibSourceService:
             "partial_compile": {
                 "ready_mibs": ready_mibs,
                 "blocked_mibs": blocked_mibs,
-                "can_partial_compile": bool(ready_mibs and blocked_mibs),
+                "can_partial_compile": bool(ready_mibs and (blocked_mibs or not all_valid)),
                 "ready_count": len(ready_mibs),
                 "blocked_count": len(blocked_mibs),
             },
@@ -245,7 +254,30 @@ class ShellMibSourceService:
         auto_fetch_enabled = bool(policy.get("enabled"))
         if has_invalid:
             batch["can_upload"] = False
-            batch["upload_blocked_reason"] = "Upload only accepts .mib, .txt, or .my files."
+            unsupported_ext = any(
+                "Unsupported file extension." in (entry.get("errors") or [])
+                for entry in files
+            )
+            missing_header = any(
+                "DEFINITIONS ::= BEGIN" in str(err)
+                for entry in files
+                for err in (entry.get("errors") or [])
+            )
+            if missing_header and not unsupported_ext:
+                bad_names = [
+                    str(entry.get("filename") or entry.get("safe_name") or "unknown")
+                    for entry in files
+                    if not bool(entry.get("valid"))
+                ]
+                preview = ", ".join(bad_names[:5])
+                if len(bad_names) > 5:
+                    preview += f" (+{len(bad_names) - 5} more)"
+                batch["upload_blocked_reason"] = (
+                    f"Invalid MIB file(s) missing 'DEFINITIONS ::= BEGIN' header: {preview}. "
+                    "Remove them or use partial compile for the valid MIBs."
+                )
+            else:
+                batch["upload_blocked_reason"] = "Upload only accepts .mib, .txt, or .my files."
             return batch
         if not files:
             batch["can_upload"] = False
@@ -317,12 +349,62 @@ class ShellMibSourceService:
         selected_targets: list[str],
         status: str,
         error: str | None = None,
+        compile_results: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         selected = set(selected_targets)
+        by_module = {
+            str(row.get("module_name") or "").strip(): row
+            for row in (compile_results or [])
+            if str(row.get("module_name") or "").strip()
+        }
+        failed_module_names = [
+            str(row.get("module_name") or "").strip()
+            for row in (compile_results or [])
+            if str(row.get("status") or "").lower() in {"failed", "invalid", "missing", "missing_deps"}
+            and str(row.get("module_name") or "").strip()
+        ]
         rows: list[dict[str, Any]] = []
         for entry in batch["files"]:
             mib_name = str(entry.get("mib_name") or "").strip()
+            if not entry.get("valid", True):
+                entry_errors = list(entry.get("errors") or [])
+                rows.append(
+                    {
+                        "filename": entry["filename"],
+                        "mib_name": mib_name,
+                        "status": "failed",
+                        "error": entry_errors[0] if entry_errors else "Invalid MIB file.",
+                    }
+                )
+                continue
             if mib_name in selected:
+                if status == "failed" and by_module and mib_name in by_module:
+                    mod_row = by_module[mib_name]
+                    mod_status = str(mod_row.get("status") or "").lower()
+                    if mod_status in {"failed", "invalid", "missing", "missing_deps"}:
+                        payload: dict[str, Any] = {
+                            "filename": entry["filename"],
+                            "mib_name": mib_name,
+                            "status": "failed",
+                            "error": str(mod_row.get("error") or error or "Compile failed."),
+                        }
+                        if mod_row.get("missing_deps"):
+                            payload["missing_deps"] = list(mod_row["missing_deps"])
+                        rows.append(payload)
+                        continue
+                    # Module compiled cleanly, but the bundle failed due to another module.
+                    other_label = ", ".join(failed_module_names[:5]) or "another module"
+                    if len(failed_module_names) > 5:
+                        other_label += f" (+{len(failed_module_names) - 5} more)"
+                    rows.append(
+                        {
+                            "filename": entry["filename"],
+                            "mib_name": mib_name,
+                            "status": "skipped",
+                            "error": f"Compiled cleanly, but bundle was not activated because other module(s) failed: {other_label}.",
+                        }
+                    )
+                    continue
                 payload = {
                     "filename": entry["filename"],
                     "mib_name": mib_name,
