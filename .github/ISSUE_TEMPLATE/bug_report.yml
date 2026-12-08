@@ -1,0 +1,61 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Trishul SNMP Suite
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! For security vulnerabilities, please use [Private Vulnerability Reporting](https://github.com/tosumitdhaka/trishul-snmp-suite/security/advisories/new) instead.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: A clear and concise description of what went wrong.
+      placeholder: Describe the bug and what you expected to happen...
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction Steps
+      description: Step-by-step instructions to reproduce the issue.
+      placeholder: |
+        1. Open workspace '...'
+        2. Run or click '...'
+        3. Observe error '...'
+    validations:
+      required: true
+
+  - type: dropdown
+    id: deployment_mode
+    attributes:
+      label: Deployment Mode
+      description: How are you running Trishul SNMP Suite?
+      options:
+        - Docker (install script / docker-compose)
+        - GHCR container image
+        - Local development (FastAPI + Vite)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version / Tag
+      description: Release tag, container image tag, or commit SHA.
+      placeholder: e.g. v2.5.1
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs_and_browser
+    attributes:
+      label: Logs & Browser / Environment Info
+      description: Paste relevant backend/container logs, browser name/version, and OS details.
+      placeholder: |
+        OS / Browser: e.g. Ubuntu 24.04, Chrome 131
+        Logs / traceback:
+    validations:
+      required: false

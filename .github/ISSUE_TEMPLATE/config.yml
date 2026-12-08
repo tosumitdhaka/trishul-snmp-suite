@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: GitHub Discussions
+    url: https://github.com/tosumitdhaka/trishul-snmp-suite/discussions
+    about: Ask questions, share vendor MIB tips, or discuss roadmap ideas with the community.
+  - name: Security Policy
+    url: https://github.com/tosumitdhaka/trishul-snmp-suite/blob/main/.github/SECURITY.md
+    about: Report security vulnerabilities privately instead of opening a public issue.
