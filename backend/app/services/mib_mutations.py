@@ -151,8 +151,19 @@ class ShellMibMutationService:
         batch = self.analyze_upload_batch(uploaded, source_group=source_group)
         remote_policy = self.remote_fetch_policy()
         self.apply_upload_batch_policy(batch, policy=remote_policy)
-        if any(not entry["valid"] for entry in batch["files"]):
+        is_partial = str(compile_mode or "full").strip().lower() == "partial"
+        if any(
+            "Unsupported file extension." in (entry.get("errors") or [])
+            for entry in batch["files"]
+        ):
             raise self.error_cls("Upload only accepts .mib, .txt, or .my files.")
+        if not is_partial and any(not entry["valid"] for entry in batch["files"]):
+            raise self.error_cls(
+                str(
+                    batch.get("upload_blocked_reason")
+                    or "Upload only accepts .mib, .txt, or .my files."
+                )
+            )
         if str(compile_mode or "full").strip().lower() != "partial" and not batch.get("can_upload"):
             raise self.error_cls(
                 str(
@@ -173,6 +184,8 @@ class ShellMibMutationService:
         target_dir = self.upload_dir() / Path(target_group)
         target_dir.mkdir(parents=True, exist_ok=True)
         for entry, (_filename, content) in zip(batch["files"], uploaded, strict=False):
+            if not entry.get("valid", True):
+                continue
             target_relative_path = str(entry.get("target_relative_path") or "").strip()
             if not target_relative_path:
                 continue
@@ -224,12 +237,16 @@ class ShellMibMutationService:
             )
         except BundleServiceError as exc:
             compile_error = str(exc)
-            results = self.upload_result_rows(
-                batch=batch,
-                selected_targets=selected_targets,
-                status="failed",
-                error=compile_error,
-            )
+            compile_rows = getattr(exc, "result_rows", None)
+            row_kwargs: dict[str, Any] = {
+                "batch": batch,
+                "selected_targets": selected_targets,
+                "status": "failed",
+                "error": compile_error,
+            }
+            if compile_rows:
+                row_kwargs["compile_results"] = compile_rows
+            results = self.upload_result_rows(**row_kwargs)
             dependency_fetch = self.dependency_fetch_payload(
                 policy=remote_policy,
                 attempted=batch["global_missing_deps"],

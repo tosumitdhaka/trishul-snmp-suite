@@ -114,6 +114,15 @@ def _preview_items(items: list[str], *, limit: int = _LOG_PREVIEW_LIMIT) -> str:
 class BundleServiceError(RuntimeError):
     """Raised when bundle lifecycle operations fail."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        result_rows: list[dict[str, Any]] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.result_rows: list[dict[str, Any]] = list(result_rows or [])
+
 
 @dataclass(slots=True)
 class BundleCompileRequest:
@@ -357,7 +366,16 @@ class BundleService:
                         for r in (failed + missing)
                         for dep in r.missing_dependencies
                     })
-                    error_parts = [r.error for r in (failed + missing) if r.error]
+                    error_parts: list[str] = []
+                    for r in (failed + missing):
+                        if not r.error:
+                            continue
+                        err_msg = str(r.error).strip()
+                        mod_name = str(getattr(r, "name", "") or "").strip()
+                        if mod_name and not err_msg.startswith(f"{mod_name}:"):
+                            error_parts.append(f"{mod_name}: {err_msg}")
+                        else:
+                            error_parts.append(err_msg)
                     error_text = "; ".join(error_parts) or "tsmi compile failed"
                     logger.error(
                         "Bundle compile failed for %s failed=%d missing=%d error=%s",
@@ -377,7 +395,10 @@ class BundleService:
                         bundle_key,
                         compile_meta["result_rows"],
                     )
-                    raise BundleServiceError(error_text)
+                    raise BundleServiceError(
+                        error_text,
+                        result_rows=compile_meta["result_rows"],
+                    )
 
                 # Perform all disk reads, JSON parsing, and SHA-256 hashing
                 # OUTSIDE any SQLite write transaction.
