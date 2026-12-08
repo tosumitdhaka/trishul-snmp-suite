@@ -67,6 +67,10 @@ describe('MibsWorkspace upload staging', () => {
   it('appends newly selected files via Add Files and removes individual staged files via X', async () => {
     render(<MibsWorkspace />);
 
+    // Single Upload MIBs CTA (no redundant Choose Files button)
+    expect(screen.queryByRole('button', { name: 'Choose Files' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Upload MIBs' })).toBeTruthy();
+
     const input = screen.getByLabelText('Select MIB files to upload') as HTMLInputElement;
     const fileA = new File(['A-MIB DEFINITIONS ::= BEGIN\nEND\n'], 'A-MIB.mib', { type: 'text/plain' });
     const fileB = new File(['B-MIB DEFINITIONS ::= BEGIN\nEND\n'], 'B-MIB.mib', { type: 'text/plain' });

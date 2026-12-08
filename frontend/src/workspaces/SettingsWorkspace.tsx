@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Download,
+  FileCode2,
   Info,
   KeyRound,
   Loader2,
@@ -9,6 +10,7 @@ import {
   RotateCcw,
   Save,
   SlidersHorizontal,
+  Undo2,
 } from 'lucide-react';
 import { useWorkbench } from '../context/WorkbenchContext';
 import { telemetryStore } from '../context/telemetryStore';
@@ -20,9 +22,27 @@ import {
 } from '../lib/workbench';
 import { SecretInput, StatusLabel, SwitchToggle } from '../components/UiPrimitives';
 
+type SettingsSection = 'runtime' | 'mibs' | 'security' | 'system';
+
+interface SavedPrefsSnapshot {
+  autoStartSimulator: boolean;
+  autoStartTrapReceiver: boolean;
+  sessionTimeoutSec: number;
+  mibAutoFetch: boolean;
+  mibPermissiveMode: boolean;
+  mibUploadMaxFiles: number;
+  mibUploadMaxTotalMb: number;
+  mibUploadMaxFileMb: number;
+  overviewRefreshSec: number;
+  overviewEventLimit: number;
+  remoteSourcesText: string;
+}
+
 export const SettingsWorkspace: React.FC = () => {
   const { meta, username, notify, confirm, refreshLiveState, invalidateLocalSession } =
     useWorkbench();
+
+  const [activeSection, setActiveSection] = useState<SettingsSection>('runtime');
 
   // Credentials form
   const [currentPassword, setCurrentPassword] = useState('');
@@ -45,29 +65,31 @@ export const SettingsWorkspace: React.FC = () => {
   const [overviewRefreshSec, setOverviewRefreshSec] = useState(5);
   const [overviewEventLimit, setOverviewEventLimit] = useState(8);
   const [remoteSourcesText, setRemoteSourcesText] = useState('');
-  const [savedPrefs, setSavedPrefs] = useState<{
-    autoStartSimulator: boolean;
-    autoStartTrapReceiver: boolean;
-    sessionTimeoutSec: number;
-    mibAutoFetch: boolean;
-    mibPermissiveMode: boolean;
-    mibUploadMaxFiles: number;
-    mibUploadMaxTotalMb: number;
-    mibUploadMaxFileMb: number;
-    overviewRefreshSec: number;
-    overviewEventLimit: number;
-    remoteSourcesText: string;
-  } | null>(null);
+  const [savedPrefs, setSavedPrefs] = useState<SavedPrefsSnapshot | null>(null);
   const [restartRequired, setRestartRequired] = useState(false);
   const [resettingStats, setResettingStats] = useState(false);
   const [exportingStats, setExportingStats] = useState(false);
+
+  const applyPrefsSnapshot = useCallback((snapshot: SavedPrefsSnapshot) => {
+    setAutoStartSimulator(snapshot.autoStartSimulator);
+    setAutoStartTrapReceiver(snapshot.autoStartTrapReceiver);
+    setSessionTimeoutSec(snapshot.sessionTimeoutSec);
+    setMibAutoFetch(snapshot.mibAutoFetch);
+    setMibPermissiveMode(snapshot.mibPermissiveMode);
+    setMibUploadMaxFiles(snapshot.mibUploadMaxFiles);
+    setMibUploadMaxTotalMb(snapshot.mibUploadMaxTotalMb);
+    setMibUploadMaxFileMb(snapshot.mibUploadMaxFileMb);
+    setOverviewRefreshSec(snapshot.overviewRefreshSec);
+    setOverviewEventLimit(snapshot.overviewEventLimit);
+    setRemoteSourcesText(snapshot.remoteSourcesText);
+  }, []);
 
   const loadSettings = useCallback(async () => {
     setLoadingApp(true);
     setLoadError(null);
     try {
       const cfg = await api.getAppSettings();
-      const nextSnapshot = {
+      const nextSnapshot: SavedPrefsSnapshot = {
         autoStartSimulator: Boolean(cfg.auto_start_simulator),
         autoStartTrapReceiver: Boolean(cfg.auto_start_trap_receiver),
         sessionTimeoutSec: Number(cfg.session_timeout || 86400),
@@ -80,17 +102,7 @@ export const SettingsWorkspace: React.FC = () => {
         overviewEventLimit: Number(cfg.overview_event_limit ?? 8),
         remoteSourcesText: (cfg.mib_remote_sources || []).join('\n'),
       };
-      setAutoStartSimulator(nextSnapshot.autoStartSimulator);
-      setAutoStartTrapReceiver(nextSnapshot.autoStartTrapReceiver);
-      setSessionTimeoutSec(nextSnapshot.sessionTimeoutSec);
-      setMibAutoFetch(nextSnapshot.mibAutoFetch);
-      setMibPermissiveMode(nextSnapshot.mibPermissiveMode);
-      setMibUploadMaxFiles(nextSnapshot.mibUploadMaxFiles);
-      setMibUploadMaxTotalMb(nextSnapshot.mibUploadMaxTotalMb);
-      setMibUploadMaxFileMb(nextSnapshot.mibUploadMaxFileMb);
-      setOverviewRefreshSec(nextSnapshot.overviewRefreshSec);
-      setOverviewEventLimit(nextSnapshot.overviewEventLimit);
-      setRemoteSourcesText(nextSnapshot.remoteSourcesText);
+      applyPrefsSnapshot(nextSnapshot);
       setSavedPrefs(nextSnapshot);
       setRestartRequired(Boolean(cfg.restart_required));
     } catch (err) {
@@ -100,7 +112,7 @@ export const SettingsWorkspace: React.FC = () => {
     } finally {
       setLoadingApp(false);
     }
-  }, [notify]);
+  }, [applyPrefsSnapshot, notify]);
 
   useEffect(() => {
     void loadSettings();
@@ -130,40 +142,55 @@ export const SettingsWorkspace: React.FC = () => {
     return null;
   }, [mibUploadMaxFiles, mibUploadMaxTotalMb, mibUploadMaxFileMb]);
 
-  const isPrefsDirty = useMemo(() => {
+  const isRuntimeDirty = useMemo(() => {
     if (!savedPrefs) return false;
     return (
       autoStartSimulator !== savedPrefs.autoStartSimulator ||
       autoStartTrapReceiver !== savedPrefs.autoStartTrapReceiver ||
       sessionTimeoutSec !== savedPrefs.sessionTimeoutSec ||
-      mibAutoFetch !== savedPrefs.mibAutoFetch ||
-      mibPermissiveMode !== savedPrefs.mibPermissiveMode ||
-      mibUploadMaxFiles !== savedPrefs.mibUploadMaxFiles ||
-      mibUploadMaxTotalMb !== savedPrefs.mibUploadMaxTotalMb ||
-      mibUploadMaxFileMb !== savedPrefs.mibUploadMaxFileMb ||
       overviewRefreshSec !== savedPrefs.overviewRefreshSec ||
-      overviewEventLimit !== savedPrefs.overviewEventLimit ||
-      remoteSourcesText !== savedPrefs.remoteSourcesText
+      overviewEventLimit !== savedPrefs.overviewEventLimit
     );
   }, [
     savedPrefs,
     autoStartSimulator,
     autoStartTrapReceiver,
     sessionTimeoutSec,
+    overviewRefreshSec,
+    overviewEventLimit,
+  ]);
+
+  const isMibsDirty = useMemo(() => {
+    if (!savedPrefs) return false;
+    return (
+      mibAutoFetch !== savedPrefs.mibAutoFetch ||
+      mibPermissiveMode !== savedPrefs.mibPermissiveMode ||
+      mibUploadMaxFiles !== savedPrefs.mibUploadMaxFiles ||
+      mibUploadMaxTotalMb !== savedPrefs.mibUploadMaxTotalMb ||
+      mibUploadMaxFileMb !== savedPrefs.mibUploadMaxFileMb ||
+      remoteSourcesText !== savedPrefs.remoteSourcesText
+    );
+  }, [
+    savedPrefs,
     mibAutoFetch,
     mibPermissiveMode,
     mibUploadMaxFiles,
     mibUploadMaxTotalMb,
     mibUploadMaxFileMb,
-    overviewRefreshSec,
-    overviewEventLimit,
     remoteSourcesText,
   ]);
+
+  const isPrefsDirty = isRuntimeDirty || isMibsDirty;
 
   const passwordStrength = useMemo(
     () => evaluatePasswordStrength(nextPassword),
     [nextPassword]
   );
+
+  const handleDiscardPrefs = () => {
+    if (!savedPrefs) return;
+    applyPrefsSnapshot(savedPrefs);
+  };
 
   const handleSaveCredentials = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -243,7 +270,7 @@ export const SettingsWorkspace: React.FC = () => {
         overview_event_limit: Math.round(overviewEventLimit),
         mib_remote_sources: sources,
       });
-      const nextSnapshot = {
+      const nextSnapshot: SavedPrefsSnapshot = {
         autoStartSimulator: Boolean(updated.auto_start_simulator),
         autoStartTrapReceiver: Boolean(updated.auto_start_trap_receiver),
         sessionTimeoutSec: Number(updated.session_timeout || 86400),
@@ -256,17 +283,7 @@ export const SettingsWorkspace: React.FC = () => {
         overviewEventLimit: Number(updated.overview_event_limit ?? 8),
         remoteSourcesText: (updated.mib_remote_sources || []).join('\n'),
       };
-      setAutoStartSimulator(nextSnapshot.autoStartSimulator);
-      setAutoStartTrapReceiver(nextSnapshot.autoStartTrapReceiver);
-      setSessionTimeoutSec(nextSnapshot.sessionTimeoutSec);
-      setMibAutoFetch(nextSnapshot.mibAutoFetch);
-      setMibPermissiveMode(nextSnapshot.mibPermissiveMode);
-      setMibUploadMaxFiles(nextSnapshot.mibUploadMaxFiles);
-      setMibUploadMaxTotalMb(nextSnapshot.mibUploadMaxTotalMb);
-      setMibUploadMaxFileMb(nextSnapshot.mibUploadMaxFileMb);
-      setOverviewRefreshSec(nextSnapshot.overviewRefreshSec);
-      setOverviewEventLimit(nextSnapshot.overviewEventLimit);
-      setRemoteSourcesText(nextSnapshot.remoteSourcesText);
+      applyPrefsSnapshot(nextSnapshot);
       setSavedPrefs(nextSnapshot);
       setRestartRequired(Boolean(updated.restart_required));
       notify(
@@ -329,492 +346,604 @@ export const SettingsWorkspace: React.FC = () => {
     4: 'bg-[var(--tui-success)]',
   };
 
+  const navItems: Array<{
+    id: SettingsSection;
+    label: string;
+    description: string;
+    icon: React.ReactNode;
+    dirty?: boolean;
+  }> = [
+    {
+      id: 'runtime',
+      label: 'Runtime & Overview',
+      description: 'Autostart, session, dashboard',
+      icon: <SlidersHorizontal className="w-4 h-4 shrink-0" />,
+      dirty: isRuntimeDirty,
+    },
+    {
+      id: 'mibs',
+      label: 'MIBs & Uploads',
+      description: 'Validation, sources, batch caps',
+      icon: <FileCode2 className="w-4 h-4 shrink-0" />,
+      dirty: isMibsDirty,
+    },
+    {
+      id: 'security',
+      label: 'Access & Security',
+      description: 'Operator password rotation',
+      icon: <KeyRound className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'system',
+      label: 'Maintenance & About',
+      description: 'Telemetry counters & runtime',
+      icon: <Info className="w-4 h-4 shrink-0" />,
+    },
+  ];
+
+  const isPrefsSection = activeSection === 'runtime' || activeSection === 'mibs';
+
   return (
-    <div className="max-w-5xl mx-auto px-4 lg:px-6 py-6 space-y-4">
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-        {/* Runtime & MIB Preferences */}
-        <section className="bg-[var(--tui-bg-surface)] border border-[var(--tui-border-default)] rounded-xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-[var(--tui-border-default)] bg-[var(--tui-bg-subtle)] flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 min-w-0">
-              <SlidersHorizontal className="w-4 h-4 text-[var(--tui-brand)] shrink-0" />
-              <div className="min-w-0">
-                <h2 className="text-xs font-semibold text-[var(--tui-ink-primary)]">
-                  Runtime &amp; MIB Preferences
-                </h2>
-                <p className="text-[11px] text-[var(--tui-ink-muted)] truncate">
-                  Autostart, session timeout & MIB sources
-                </p>
-              </div>
-            </div>
-            {restartRequired && <StatusLabel tone="warning" label="Restart required" />}
-          </div>
-
-          {loadingApp ? (
-            <div className="py-12 flex items-center justify-center gap-2 text-xs text-[var(--tui-ink-muted)]">
-              <Loader2 className="w-4 h-4 animate-spin text-[var(--tui-brand)]" />
-              Loading preferences...
-            </div>
-          ) : loadError ? (
-            <div className="p-4 space-y-3">
-              <div
-                role="alert"
-                className="p-3 rounded-lg bg-[var(--tui-danger-soft)] border border-[var(--tui-danger-border)] text-xs text-[var(--tui-danger-ink)] flex items-start gap-2"
-              >
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                <div>
-                  <div className="font-semibold">Unable to load application settings</div>
-                  <div className="mt-0.5">{loadError}</div>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => void loadSettings()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border border-[var(--tui-border-control)] bg-[var(--tui-bg-surface)] hover:bg-[var(--tui-bg-hover)] text-[var(--tui-ink-primary)] cursor-pointer"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                Retry Loading Settings
-              </button>
-            </div>
-          ) : (
-            <form onSubmit={handleSaveAppSettings} className="p-4 space-y-4">
-              <div className="flex items-start justify-between gap-4">
-                <label htmlFor="tui-autostart-simulator" className="cursor-pointer flex-1">
-                  <div className="text-xs font-medium text-[var(--tui-ink-primary)]">
-                    Autostart SNMP simulator
-                  </div>
-                  <div className="text-[11px] text-[var(--tui-ink-muted)]">
-                    Start the UDP responder automatically when the server boots.
-                  </div>
-                </label>
-                <SwitchToggle
-                  id="tui-autostart-simulator"
-                  checked={autoStartSimulator}
-                  onChange={setAutoStartSimulator}
-                  className="mt-0.5"
-                />
-              </div>
-
-              <div className="flex items-start justify-between gap-4 pt-3 border-t border-[var(--tui-border-subtle)]">
-                <label htmlFor="tui-autostart-trap" className="cursor-pointer flex-1">
-                  <div className="text-xs font-medium text-[var(--tui-ink-primary)]">
-                    Autostart trap receiver
-                  </div>
-                  <div className="text-[11px] text-[var(--tui-ink-muted)]">
-                    Begin listening for incoming SNMPv2c Trap/Inform PDUs on boot.
-                  </div>
-                </label>
-                <SwitchToggle
-                  id="tui-autostart-trap"
-                  checked={autoStartTrapReceiver}
-                  onChange={setAutoStartTrapReceiver}
-                  className="mt-0.5"
-                />
-              </div>
-
-              <div className="pt-3 border-t border-[var(--tui-border-subtle)]">
-                <label
-                  htmlFor="tui-session-timeout"
-                  className="block text-xs font-medium text-[var(--tui-ink-primary)] mb-1"
+    <div className="max-w-5xl mx-auto px-4 lg:px-6 py-6">
+      <div className="grid grid-cols-1 lg:grid-cols-[230px_minmax(0,1fr)] gap-5 items-start">
+        {/* Left Rail Navigation */}
+        <nav
+          aria-label="Settings sections"
+          className="bg-[var(--tui-bg-surface)] border border-[var(--tui-border-default)] rounded-xl p-2 lg:sticky lg:top-6"
+        >
+          <div className="flex lg:flex-col gap-1 overflow-x-auto lg:overflow-visible">
+            {navItems.map((item) => {
+              const active = activeSection === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => setActiveSection(item.id)}
+                  className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-left transition-colors cursor-pointer shrink-0 lg:w-full border ${
+                    active
+                      ? 'bg-[var(--tui-brand-soft)] border-[var(--tui-brand-border)] text-[var(--tui-brand-ink)]'
+                      : 'border-transparent text-[var(--tui-ink-secondary)] hover:bg-[var(--tui-bg-hover)] hover:text-[var(--tui-ink-primary)]'
+                  }`}
                 >
-                  Session timeout (seconds)
-                </label>
-                <div className="flex items-center gap-3 flex-wrap">
-                  <input
-                    id="tui-session-timeout"
-                    type="number"
-                    min={60}
-                    max={86400}
-                    value={sessionTimeoutSec}
-                    onChange={(e) => setSessionTimeoutSec(Number(e.target.value))}
-                    className="w-40 px-3 py-1.5 text-xs font-mono rounded-md bg-[var(--tui-bg-surface)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] tabular-nums"
-                  />
-                  <span className="text-[11px] font-mono text-[var(--tui-ink-muted)]">
-                    [60..86400s · ~{Math.max(1, Math.round((sessionTimeoutSec || 0) / 60))} min]
+                  <span className={active ? 'text-[var(--tui-brand)]' : 'text-[var(--tui-ink-muted)]'}>
+                    {item.icon}
                   </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap">
+                      <span>{item.label}</span>
+                      {item.dirty && (
+                        <span
+                          className="w-1.5 h-1.5 rounded-full bg-[var(--tui-warning)] shrink-0"
+                          title="Unsaved changes"
+                        />
+                      )}
+                    </div>
+                    <div className="hidden lg:block text-[11px] text-[var(--tui-ink-muted)] truncate">
+                      {item.description}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+
+        {/* Right Content Panel */}
+        <div className="min-w-0 space-y-4">
+          {isPrefsSection && (
+            <section className="bg-[var(--tui-bg-surface)] border border-[var(--tui-border-default)] rounded-xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-[var(--tui-border-default)] bg-[var(--tui-bg-subtle)] flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  {activeSection === 'runtime' ? (
+                    <SlidersHorizontal className="w-4 h-4 text-[var(--tui-brand)] shrink-0" />
+                  ) : (
+                    <FileCode2 className="w-4 h-4 text-[var(--tui-brand)] shrink-0" />
+                  )}
+                  <div className="min-w-0">
+                    <h2 className="text-xs font-semibold text-[var(--tui-ink-primary)]">
+                      {activeSection === 'runtime' ? 'Runtime & Overview' : 'MIBs & Uploads'}
+                    </h2>
+                    <p className="text-[11px] text-[var(--tui-ink-muted)]">
+                      {activeSection === 'runtime'
+                        ? 'Autostart services, session expiry, and dashboard polling'
+                        : 'Validation strictness, remote @mib@ sources, and upload limits'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {restartRequired && <StatusLabel tone="warning" label="Restart required" />}
+                  {isPrefsDirty && <StatusLabel tone="warning" label="Unsaved changes" />}
+                  {isPrefsDirty && (
+                    <button
+                      type="button"
+                      disabled={savingApp}
+                      onClick={handleDiscardPrefs}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium border border-[var(--tui-border-control)] bg-[var(--tui-bg-surface)] hover:bg-[var(--tui-bg-hover)] text-[var(--tui-ink-primary)] disabled:opacity-50 cursor-pointer"
+                    >
+                      <Undo2 className="w-3.5 h-3.5" />
+                      Discard
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    form="tui-app-settings-form"
+                    disabled={
+                      !isPrefsDirty ||
+                      savingApp ||
+                      loadingApp ||
+                      Boolean(loadError) ||
+                      Boolean(uploadLimitError) ||
+                      remoteSourceErrors.length > 0
+                    }
+                    className="tui-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {savingApp ? 'Saving...' : 'Save Preferences'}
+                  </button>
                 </div>
               </div>
 
-              <div className="flex items-start justify-between gap-4 pt-3 border-t border-[var(--tui-border-subtle)]">
-                <label htmlFor="tui-mib-autofetch" className="cursor-pointer flex-1">
-                  <div className="text-xs font-medium text-[var(--tui-ink-primary)]">
-                    Enable MIB dependency auto-fetch
+              {loadingApp ? (
+                <div className="py-12 flex items-center justify-center gap-2 text-xs text-[var(--tui-ink-muted)]">
+                  <Loader2 className="w-4 h-4 animate-spin text-[var(--tui-brand)]" />
+                  Loading preferences...
+                </div>
+              ) : loadError ? (
+                <div className="p-4 space-y-3">
+                  <div
+                    role="alert"
+                    className="p-3 rounded-lg bg-[var(--tui-danger-soft)] border border-[var(--tui-danger-border)] text-xs text-[var(--tui-danger-ink)] flex items-start gap-2"
+                  >
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-semibold">Unable to load application settings</div>
+                      <div className="mt-0.5">{loadError}</div>
+                    </div>
                   </div>
-                  <div className="text-[11px] text-[var(--tui-ink-muted)]">
-                    Allow pre-flight validation to reference configured remote MIB repositories.
-                  </div>
-                </label>
-                <SwitchToggle
-                  id="tui-mib-autofetch"
-                  checked={mibAutoFetch}
-                  onChange={setMibAutoFetch}
-                  className="mt-0.5"
-                />
-              </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadSettings()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border border-[var(--tui-border-control)] bg-[var(--tui-bg-surface)] hover:bg-[var(--tui-bg-hover)] text-[var(--tui-ink-primary)] cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Retry Loading Settings
+                  </button>
+                </div>
+              ) : (
+                <form id="tui-app-settings-form" onSubmit={handleSaveAppSettings} className="p-4 space-y-4">
+                  {activeSection === 'runtime' && (
+                    <>
+                      <div className="flex items-start justify-between gap-4">
+                        <label htmlFor="tui-autostart-simulator" className="cursor-pointer flex-1">
+                          <div className="text-xs font-medium text-[var(--tui-ink-primary)]">
+                            Autostart SNMP simulator
+                          </div>
+                          <div className="text-[11px] text-[var(--tui-ink-muted)]">
+                            Start the UDP responder automatically when the server boots.
+                          </div>
+                        </label>
+                        <SwitchToggle
+                          id="tui-autostart-simulator"
+                          checked={autoStartSimulator}
+                          onChange={setAutoStartSimulator}
+                          className="mt-0.5"
+                        />
+                      </div>
 
-              <div className="flex items-start justify-between gap-4 pt-3 border-t border-[var(--tui-border-subtle)]">
-                <label htmlFor="tui-mib-permissive" className="cursor-pointer flex-1">
-                  <div className="text-xs font-medium text-[var(--tui-ink-primary)]">
-                    Permissive MIB validation
-                  </div>
-                  <div className="text-[11px] text-[var(--tui-ink-muted)]">
-                    Accept non-strict vendor MIB enum labels and trailing commas as warnings;
-                    disable for strict SMIv2.
-                  </div>
-                </label>
-                <SwitchToggle
-                  id="tui-mib-permissive"
-                  checked={mibPermissiveMode}
-                  onChange={setMibPermissiveMode}
-                  className="mt-0.5"
-                />
-              </div>
+                      <div className="flex items-start justify-between gap-4 pt-3 border-t border-[var(--tui-border-subtle)]">
+                        <label htmlFor="tui-autostart-trap" className="cursor-pointer flex-1">
+                          <div className="text-xs font-medium text-[var(--tui-ink-primary)]">
+                            Autostart trap receiver
+                          </div>
+                          <div className="text-[11px] text-[var(--tui-ink-muted)]">
+                            Begin listening for incoming SNMPv2c Trap/Inform PDUs on boot.
+                          </div>
+                        </label>
+                        <SwitchToggle
+                          id="tui-autostart-trap"
+                          checked={autoStartTrapReceiver}
+                          onChange={setAutoStartTrapReceiver}
+                          className="mt-0.5"
+                        />
+                      </div>
 
-              <div>
-                <label
-                  htmlFor="tui-remote-sources"
-                  className="block text-xs font-medium text-[var(--tui-ink-primary)] mb-1"
-                >
-                  Remote MIB source URLs (one per line, include <code className="font-mono">@mib@</code>)
-                </label>
-                <textarea
-                  id="tui-remote-sources"
-                  rows={3}
-                  value={remoteSourcesText}
-                  onChange={(e) => setRemoteSourcesText(e.target.value)}
-                  placeholder="https://mibs.pysnmp.com/asn1/@mib@"
-                  className="w-full px-3 py-2 text-xs font-mono rounded-md bg-[var(--tui-bg-surface)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] focus-visible:border-[var(--tui-brand)]"
-                />
-                {remoteSourceErrors.length > 0 && (
-                  <p role="alert" className="mt-1 text-[11px] text-[var(--tui-danger-ink)]">
-                    {remoteSourceErrors[0]}
-                  </p>
-                )}
-              </div>
+                      <div className="pt-3 border-t border-[var(--tui-border-subtle)]">
+                        <label
+                          htmlFor="tui-session-timeout"
+                          className="block text-xs font-medium text-[var(--tui-ink-primary)] mb-1"
+                        >
+                          Session timeout (seconds)
+                        </label>
+                        <div className="flex items-center gap-3 flex-wrap">
+                          <input
+                            id="tui-session-timeout"
+                            type="number"
+                            min={60}
+                            max={86400}
+                            value={sessionTimeoutSec}
+                            onChange={(e) => setSessionTimeoutSec(Number(e.target.value))}
+                            className="w-40 px-3 py-1.5 text-xs font-mono rounded-md bg-[var(--tui-bg-surface)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] tabular-nums"
+                          />
+                          <span className="text-[11px] font-mono text-[var(--tui-ink-muted)]">
+                            [60..86400s · ~{Math.max(1, Math.round((sessionTimeoutSec || 0) / 60))} min]
+                          </span>
+                        </div>
+                      </div>
 
-              <div className="pt-3 border-t border-[var(--tui-border-subtle)] space-y-2.5">
+                      <div className="pt-3 border-t border-[var(--tui-border-subtle)] space-y-2.5">
+                        <div>
+                          <div className="text-xs font-medium text-[var(--tui-ink-primary)]">
+                            Overview dashboard
+                          </div>
+                          <div className="text-[11px] text-[var(--tui-ink-muted)]">
+                            Tune polling cadence and recent notification stream size.
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label
+                              htmlFor="tui-overview-refresh"
+                              className="block text-[11px] font-medium text-[var(--tui-ink-secondary)] mb-1"
+                            >
+                              Refresh interval (seconds)
+                            </label>
+                            <input
+                              id="tui-overview-refresh"
+                              type="number"
+                              min={2}
+                              max={300}
+                              value={overviewRefreshSec}
+                              onChange={(e) => setOverviewRefreshSec(Number(e.target.value))}
+                              className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md bg-[var(--tui-bg-surface)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] tabular-nums"
+                            />
+                            <span className="text-[10px] font-mono text-[var(--tui-ink-muted)]">2..300s</span>
+                          </div>
+                          <div>
+                            <label
+                              htmlFor="tui-overview-event-limit"
+                              className="block text-[11px] font-medium text-[var(--tui-ink-secondary)] mb-1"
+                            >
+                              Recent events limit
+                            </label>
+                            <input
+                              id="tui-overview-event-limit"
+                              type="number"
+                              min={1}
+                              max={25}
+                              value={overviewEventLimit}
+                              onChange={(e) => setOverviewEventLimit(Number(e.target.value))}
+                              className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md bg-[var(--tui-bg-surface)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] tabular-nums"
+                            />
+                            <span className="text-[10px] font-mono text-[var(--tui-ink-muted)]">1..25 items</span>
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  {activeSection === 'mibs' && (
+                    <>
+                      <div className="flex items-start justify-between gap-4">
+                        <label htmlFor="tui-mib-autofetch" className="cursor-pointer flex-1">
+                          <div className="text-xs font-medium text-[var(--tui-ink-primary)]">
+                            Enable MIB dependency auto-fetch
+                          </div>
+                          <div className="text-[11px] text-[var(--tui-ink-muted)]">
+                            Allow pre-flight validation to reference configured remote MIB repositories.
+                          </div>
+                        </label>
+                        <SwitchToggle
+                          id="tui-mib-autofetch"
+                          checked={mibAutoFetch}
+                          onChange={setMibAutoFetch}
+                          className="mt-0.5"
+                        />
+                      </div>
+
+                      <div className="flex items-start justify-between gap-4 pt-3 border-t border-[var(--tui-border-subtle)]">
+                        <label htmlFor="tui-mib-permissive" className="cursor-pointer flex-1">
+                          <div className="text-xs font-medium text-[var(--tui-ink-primary)]">
+                            Permissive MIB validation
+                          </div>
+                          <div className="text-[11px] text-[var(--tui-ink-muted)]">
+                            Accept non-strict vendor MIB enum labels and trailing commas as warnings;
+                            disable for strict SMIv2.
+                          </div>
+                        </label>
+                        <SwitchToggle
+                          id="tui-mib-permissive"
+                          checked={mibPermissiveMode}
+                          onChange={setMibPermissiveMode}
+                          className="mt-0.5"
+                        />
+                      </div>
+
+                      <div className="pt-3 border-t border-[var(--tui-border-subtle)]">
+                        <label
+                          htmlFor="tui-remote-sources"
+                          className="block text-xs font-medium text-[var(--tui-ink-primary)] mb-1"
+                        >
+                          Remote MIB source URLs (one per line, include <code className="font-mono">@mib@</code>)
+                        </label>
+                        <textarea
+                          id="tui-remote-sources"
+                          rows={3}
+                          value={remoteSourcesText}
+                          onChange={(e) => setRemoteSourcesText(e.target.value)}
+                          placeholder="https://mibs.pysnmp.com/asn1/@mib@"
+                          className="w-full px-3 py-2 text-xs font-mono rounded-md bg-[var(--tui-bg-surface)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] focus-visible:border-[var(--tui-brand)]"
+                        />
+                        {remoteSourceErrors.length > 0 && (
+                          <p role="alert" className="mt-1 text-[11px] text-[var(--tui-danger-ink)]">
+                            {remoteSourceErrors[0]}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="pt-3 border-t border-[var(--tui-border-subtle)] space-y-2.5">
+                        <div>
+                          <div className="text-xs font-medium text-[var(--tui-ink-primary)]">
+                            MIB upload limits
+                          </div>
+                          <div className="text-[11px] text-[var(--tui-ink-muted)]">
+                            Control batch file count and MiB caps enforced by MIB Manager uploads.
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div>
+                            <label
+                              htmlFor="tui-mib-max-files"
+                              className="block text-[11px] font-medium text-[var(--tui-ink-secondary)] mb-1"
+                            >
+                              Max files / batch
+                            </label>
+                            <input
+                              id="tui-mib-max-files"
+                              type="number"
+                              min={1}
+                              max={2000}
+                              value={mibUploadMaxFiles}
+                              onChange={(e) => setMibUploadMaxFiles(Number(e.target.value))}
+                              className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md bg-[var(--tui-bg-surface)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] tabular-nums"
+                            />
+                            <span className="text-[10px] font-mono text-[var(--tui-ink-muted)]">1..2000</span>
+                          </div>
+                          <div>
+                            <label
+                              htmlFor="tui-mib-max-total-mb"
+                              className="block text-[11px] font-medium text-[var(--tui-ink-secondary)] mb-1"
+                            >
+                              Max batch (MiB)
+                            </label>
+                            <input
+                              id="tui-mib-max-total-mb"
+                              type="number"
+                              min={1}
+                              max={512}
+                              value={mibUploadMaxTotalMb}
+                              onChange={(e) => setMibUploadMaxTotalMb(Number(e.target.value))}
+                              className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md bg-[var(--tui-bg-surface)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] tabular-nums"
+                            />
+                            <span className="text-[10px] font-mono text-[var(--tui-ink-muted)]">1..512 MiB</span>
+                          </div>
+                          <div>
+                            <label
+                              htmlFor="tui-mib-max-file-mb"
+                              className="block text-[11px] font-medium text-[var(--tui-ink-secondary)] mb-1"
+                            >
+                              Max per-file (MiB)
+                            </label>
+                            <input
+                              id="tui-mib-max-file-mb"
+                              type="number"
+                              min={1}
+                              max={64}
+                              value={mibUploadMaxFileMb}
+                              onChange={(e) => setMibUploadMaxFileMb(Number(e.target.value))}
+                              className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md bg-[var(--tui-bg-surface)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] tabular-nums"
+                            />
+                            <span className="text-[10px] font-mono text-[var(--tui-ink-muted)]">1..64 MiB</span>
+                          </div>
+                        </div>
+                        {uploadLimitError && (
+                          <p role="alert" className="text-[11px] text-[var(--tui-danger-ink)]">
+                            {uploadLimitError}
+                          </p>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </form>
+              )}
+            </section>
+          )}
+
+          {activeSection === 'security' && (
+            <section className="bg-[var(--tui-bg-surface)] border border-[var(--tui-border-default)] rounded-xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-[var(--tui-border-default)] bg-[var(--tui-bg-subtle)] flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-[var(--tui-brand)] shrink-0" />
                 <div>
-                  <div className="text-xs font-medium text-[var(--tui-ink-primary)]">
-                    MIB upload limits
-                  </div>
-                  <div className="text-[11px] text-[var(--tui-ink-muted)]">
-                    Control batch file count and MiB caps enforced by MIB Manager uploads.
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label
-                      htmlFor="tui-mib-max-files"
-                      className="block text-[11px] font-medium text-[var(--tui-ink-secondary)] mb-1"
-                    >
-                      Max files / batch
-                    </label>
-                    <input
-                      id="tui-mib-max-files"
-                      type="number"
-                      min={1}
-                      max={2000}
-                      value={mibUploadMaxFiles}
-                      onChange={(e) => setMibUploadMaxFiles(Number(e.target.value))}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md bg-[var(--tui-bg-surface)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] tabular-nums"
-                    />
-                    <span className="text-[10px] font-mono text-[var(--tui-ink-muted)]">1..2000</span>
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="tui-mib-max-total-mb"
-                      className="block text-[11px] font-medium text-[var(--tui-ink-secondary)] mb-1"
-                    >
-                      Max batch (MiB)
-                    </label>
-                    <input
-                      id="tui-mib-max-total-mb"
-                      type="number"
-                      min={1}
-                      max={512}
-                      value={mibUploadMaxTotalMb}
-                      onChange={(e) => setMibUploadMaxTotalMb(Number(e.target.value))}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md bg-[var(--tui-bg-surface)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] tabular-nums"
-                    />
-                    <span className="text-[10px] font-mono text-[var(--tui-ink-muted)]">1..512 MiB</span>
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="tui-mib-max-file-mb"
-                      className="block text-[11px] font-medium text-[var(--tui-ink-secondary)] mb-1"
-                    >
-                      Max per-file (MiB)
-                    </label>
-                    <input
-                      id="tui-mib-max-file-mb"
-                      type="number"
-                      min={1}
-                      max={64}
-                      value={mibUploadMaxFileMb}
-                      onChange={(e) => setMibUploadMaxFileMb(Number(e.target.value))}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md bg-[var(--tui-bg-surface)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] tabular-nums"
-                    />
-                    <span className="text-[10px] font-mono text-[var(--tui-ink-muted)]">1..64 MiB</span>
-                  </div>
-                </div>
-                {uploadLimitError && (
-                  <p role="alert" className="text-[11px] text-[var(--tui-danger-ink)]">
-                    {uploadLimitError}
+                  <h2 className="text-xs font-semibold text-[var(--tui-ink-primary)]">
+                    Access Credentials
+                  </h2>
+                  <p className="text-[11px] text-[var(--tui-ink-muted)]">
+                    Rotating passwords invalidates all active tokens and requires sign-in
                   </p>
-                )}
+                </div>
               </div>
 
-              <div className="pt-3 border-t border-[var(--tui-border-subtle)] space-y-2.5">
+              <form onSubmit={handleSaveCredentials} className="p-4 space-y-3.5">
                 <div>
-                  <div className="text-xs font-medium text-[var(--tui-ink-primary)]">
-                    Overview dashboard
-                  </div>
-                  <div className="text-[11px] text-[var(--tui-ink-muted)]">
-                    Tune polling cadence and recent notification stream size.
-                  </div>
+                  <label
+                    htmlFor="tui-auth-current"
+                    className="block text-xs font-medium text-[var(--tui-ink-primary)] mb-1"
+                  >
+                    Current password
+                  </label>
+                  <SecretInput
+                    id="tui-auth-current"
+                    value={currentPassword}
+                    onChange={setCurrentPassword}
+                    autoComplete="current-password"
+                    toggleLabel="current password"
+                    className="!font-sans"
+                  />
                 </div>
+
+                <div>
+                  <label
+                    htmlFor="tui-auth-user"
+                    className="block text-xs font-medium text-[var(--tui-ink-primary)] mb-1"
+                  >
+                    Operator username (read-only)
+                  </label>
+                  <input
+                    id="tui-auth-user"
+                    type="text"
+                    readOnly
+                    aria-readonly="true"
+                    autoComplete="username"
+                    value={username}
+                    className="w-full px-3 py-1.5 text-xs font-mono rounded-md bg-[var(--tui-bg-muted)] border border-[var(--tui-border-control)] text-[var(--tui-ink-muted)] cursor-not-allowed"
+                  />
+                  <p className="mt-1 text-[11px] text-[var(--tui-ink-muted)]">
+                    Username changes are disabled by server policy.
+                  </p>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label
-                      htmlFor="tui-overview-refresh"
-                      className="block text-[11px] font-medium text-[var(--tui-ink-secondary)] mb-1"
+                      htmlFor="tui-auth-new"
+                      className="block text-xs font-medium text-[var(--tui-ink-primary)] mb-1"
                     >
-                      Refresh interval (seconds)
+                      New password
                     </label>
-                    <input
-                      id="tui-overview-refresh"
-                      type="number"
-                      min={2}
-                      max={300}
-                      value={overviewRefreshSec}
-                      onChange={(e) => setOverviewRefreshSec(Number(e.target.value))}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md bg-[var(--tui-bg-surface)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] tabular-nums"
+                    <SecretInput
+                      id="tui-auth-new"
+                      value={nextPassword}
+                      onChange={setNextPassword}
+                      autoComplete="new-password"
+                      minLength={6}
+                      toggleLabel="new password"
+                      className="!font-sans"
                     />
-                    <span className="text-[10px] font-mono text-[var(--tui-ink-muted)]">2..300s</span>
+                    {nextPassword && (
+                      <div className="mt-1.5 space-y-1">
+                        <div className="grid grid-cols-4 gap-1 h-1" aria-hidden="true">
+                          {[1, 2, 3, 4].map((step) => (
+                            <span
+                              key={step}
+                              className={`rounded-full ${
+                                passwordStrength.score >= step
+                                  ? strengthColors[passwordStrength.score]
+                                  : 'bg-[var(--tui-border-default)]'
+                              }`}
+                            />
+                          ))}
+                        </div>
+                        <div className="text-[11px] font-mono text-[var(--tui-ink-muted)]">
+                          Strength: {passwordStrength.label}
+                          {!passwordStrength.validMinLength && ' · Minimum 6 characters required'}
+                        </div>
+                      </div>
+                    )}
                   </div>
                   <div>
                     <label
-                      htmlFor="tui-overview-event-limit"
-                      className="block text-[11px] font-medium text-[var(--tui-ink-secondary)] mb-1"
+                      htmlFor="tui-auth-confirm"
+                      className="block text-xs font-medium text-[var(--tui-ink-primary)] mb-1"
                     >
-                      Recent events limit
+                      Confirm password
                     </label>
-                    <input
-                      id="tui-overview-event-limit"
-                      type="number"
-                      min={1}
-                      max={25}
-                      value={overviewEventLimit}
-                      onChange={(e) => setOverviewEventLimit(Number(e.target.value))}
-                      className="w-full px-2.5 py-1.5 text-xs font-mono rounded-md bg-[var(--tui-bg-surface)] border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] tabular-nums"
+                    <SecretInput
+                      id="tui-auth-confirm"
+                      value={confirmPassword}
+                      onChange={setConfirmPassword}
+                      autoComplete="new-password"
+                      toggleLabel="confirm password"
+                      className="!font-sans"
                     />
-                    <span className="text-[10px] font-mono text-[var(--tui-ink-muted)]">1..25 items</span>
+                    {confirmPassword && confirmPassword !== nextPassword && (
+                      <p role="alert" className="mt-1 text-[11px] text-[var(--tui-danger-ink)]">
+                        Passwords do not match.
+                      </p>
+                    )}
                   </div>
                 </div>
-              </div>
 
-              <div className="pt-2 flex items-center justify-end gap-3">
-                {isPrefsDirty && <StatusLabel tone="warning" label="Unsaved changes" />}
-                <button
-                  type="submit"
-                  disabled={
-                    !isPrefsDirty ||
-                    savingApp ||
-                    Boolean(loadError) ||
-                    Boolean(uploadLimitError) ||
-                    remoteSourceErrors.length > 0
-                  }
-                  className="tui-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold cursor-pointer"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  {savingApp ? 'Saving...' : 'Save Preferences'}
-                </button>
-              </div>
-            </form>
+                <div className="pt-2 flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={savingAuth}
+                    className="tui-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    {savingAuth ? 'Updating...' : 'Update Credentials'}
+                  </button>
+                </div>
+              </form>
+            </section>
           )}
-        </section>
 
-        {/* Access Credentials */}
-        <section className="bg-[var(--tui-bg-surface)] border border-[var(--tui-border-default)] rounded-xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-[var(--tui-border-default)] bg-[var(--tui-bg-subtle)] flex items-center gap-2">
-            <KeyRound className="w-4 h-4 text-[var(--tui-brand)]" />
-            <div>
-              <h2 className="text-xs font-semibold text-[var(--tui-ink-primary)]">
-                Access Credentials
-              </h2>
-              <p className="text-[11px] text-[var(--tui-ink-muted)]">
-                Rotating passwords invalidates all active tokens and requires sign-in
-              </p>
-            </div>
-          </div>
-
-          <form onSubmit={handleSaveCredentials} className="p-4 space-y-3.5">
-            <div>
-              <label
-                htmlFor="tui-auth-current"
-                className="block text-xs font-medium text-[var(--tui-ink-primary)] mb-1"
-              >
-                Current password
-              </label>
-              <SecretInput
-                id="tui-auth-current"
-                value={currentPassword}
-                onChange={setCurrentPassword}
-                autoComplete="current-password"
-                toggleLabel="current password"
-                className="!font-sans"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="tui-auth-user"
-                className="block text-xs font-medium text-[var(--tui-ink-primary)] mb-1"
-              >
-                Operator username (read-only)
-              </label>
-              <input
-                id="tui-auth-user"
-                type="text"
-                readOnly
-                aria-readonly="true"
-                autoComplete="username"
-                value={username}
-                className="w-full px-3 py-1.5 text-xs font-mono rounded-md bg-[var(--tui-bg-muted)] border border-[var(--tui-border-control)] text-[var(--tui-ink-muted)] cursor-not-allowed"
-              />
-              <p className="mt-1 text-[11px] text-[var(--tui-ink-muted)]">
-                Username changes are disabled by server policy.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label
-                  htmlFor="tui-auth-new"
-                  className="block text-xs font-medium text-[var(--tui-ink-primary)] mb-1"
-                >
-                  New password
-                </label>
-                <SecretInput
-                  id="tui-auth-new"
-                  value={nextPassword}
-                  onChange={setNextPassword}
-                  autoComplete="new-password"
-                  minLength={6}
-                  toggleLabel="new password"
-                  className="!font-sans"
-                />
-                {nextPassword && (
-                  <div className="mt-1.5 space-y-1">
-                    <div className="grid grid-cols-4 gap-1 h-1" aria-hidden="true">
-                      {[1, 2, 3, 4].map((step) => (
-                        <span
-                          key={step}
-                          className={`rounded-full ${
-                            passwordStrength.score >= step
-                              ? strengthColors[passwordStrength.score]
-                              : 'bg-[var(--tui-border-default)]'
-                          }`}
-                        />
-                      ))}
-                    </div>
-                    <div className="text-[11px] font-mono text-[var(--tui-ink-muted)]">
-                      Strength: {passwordStrength.label}
-                      {!passwordStrength.validMinLength && ' · Minimum 6 characters required'}
-                    </div>
-                  </div>
-                )}
-              </div>
-              <div>
-                <label
-                  htmlFor="tui-auth-confirm"
-                  className="block text-xs font-medium text-[var(--tui-ink-primary)] mb-1"
-                >
-                  Confirm password
-                </label>
-                <SecretInput
-                  id="tui-auth-confirm"
-                  value={confirmPassword}
-                  onChange={setConfirmPassword}
-                  autoComplete="new-password"
-                  toggleLabel="confirm password"
-                  className="!font-sans"
-                />
-                {confirmPassword && confirmPassword !== nextPassword && (
-                  <p role="alert" className="mt-1 text-[11px] text-[var(--tui-danger-ink)]">
-                    Passwords do not match.
+          {activeSection === 'system' && (
+            <div className="space-y-4">
+              <section className="bg-[var(--tui-bg-surface)] border border-[var(--tui-border-default)] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-xs font-semibold text-[var(--tui-ink-primary)]">
+                    Telemetry Statistics
+                  </h2>
+                  <p className="text-[11px] text-[var(--tui-ink-muted)] mt-0.5">
+                    Export current counters as JSON or reset all suite totals to zero.
                   </p>
-                )}
-              </div>
-            </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={exportingStats}
+                    onClick={() => void handleExportStats()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border border-[var(--tui-border-control)] bg-[var(--tui-bg-surface)] hover:bg-[var(--tui-bg-hover)] text-[var(--tui-ink-primary)] disabled:opacity-50 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Export Stats
+                  </button>
+                  <button
+                    type="button"
+                    disabled={resettingStats}
+                    onClick={() => void handleResetStats()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border border-[var(--tui-danger-border)] bg-[var(--tui-danger-soft)] text-[var(--tui-danger-ink)] hover:brightness-95 dark:hover:brightness-110 disabled:opacity-50 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Reset Counters
+                  </button>
+                </div>
+              </section>
 
-            <div className="pt-2 flex justify-end">
-              <button
-                type="submit"
-                disabled={savingAuth}
-                className="tui-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold disabled:opacity-50 cursor-pointer"
-              >
-                <KeyRound className="w-3.5 h-3.5" />
-                {savingAuth ? 'Updating...' : 'Update Credentials'}
-              </button>
+              <section className="bg-[var(--tui-bg-surface)] border border-[var(--tui-border-default)] rounded-xl p-4 flex items-start gap-3">
+                <div className="w-8 h-8 rounded-lg bg-[var(--tui-bg-muted)] border border-[var(--tui-border-default)] flex items-center justify-center text-[var(--tui-brand)] shrink-0">
+                  <Info className="w-4 h-4" />
+                </div>
+                <div className="min-w-0 text-xs space-y-1">
+                  <div className="font-semibold text-[var(--tui-ink-primary)]">
+                    {meta?.name || 'Trishul SNMP Suite'}{' '}
+                    <span className="font-mono text-[11px] text-[var(--tui-ink-muted)]">
+                      v{meta?.version || '2.5.1'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[var(--tui-ink-muted)] leading-relaxed">
+                    {meta?.description ||
+                      'Precision SNMP simulator, MIB compiler, OID walker, and trap operations workbench.'}
+                  </p>
+                  <div className="text-[11px] font-mono text-[var(--tui-ink-muted)] pt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                    {meta?.author && <span>Author: {meta.author} ·</span>}
+                    <span>Workbench Runtime</span>
+                  </div>
+                </div>
+              </section>
             </div>
-          </form>
-        </section>
-      </div>
-
-      {/* Maintenance & Metadata */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <section className="bg-[var(--tui-bg-surface)] border border-[var(--tui-border-default)] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h3 className="text-xs font-semibold text-[var(--tui-ink-primary)]">
-              Telemetry Statistics
-            </h3>
-            <p className="text-[11px] text-[var(--tui-ink-muted)] mt-0.5">
-              Export current counters as JSON or reset all suite totals to zero.
-            </p>
-          </div>
-          <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            <button
-              type="button"
-              disabled={exportingStats}
-              onClick={() => void handleExportStats()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border border-[var(--tui-border-control)] bg-[var(--tui-bg-surface)] hover:bg-[var(--tui-bg-hover)] text-[var(--tui-ink-primary)] disabled:opacity-50 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Export Stats
-            </button>
-            <button
-              type="button"
-              disabled={resettingStats}
-              onClick={() => void handleResetStats()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border border-[var(--tui-danger-border)] bg-[var(--tui-danger-soft)] text-[var(--tui-danger-ink)] hover:brightness-95 dark:hover:brightness-110 disabled:opacity-50 cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              Reset Counters
-            </button>
-          </div>
-        </section>
-
-        <section className="bg-[var(--tui-bg-surface)] border border-[var(--tui-border-default)] rounded-xl p-4 flex items-start gap-3">
-          <div className="w-8 h-8 rounded-lg bg-[var(--tui-bg-muted)] border border-[var(--tui-border-default)] flex items-center justify-center text-[var(--tui-brand)] shrink-0">
-            <Info className="w-4 h-4" />
-          </div>
-          <div className="min-w-0 text-xs space-y-1">
-            <div className="font-semibold text-[var(--tui-ink-primary)]">
-              {meta?.name || 'Trishul SNMP Suite'}{' '}
-              <span className="font-mono text-[11px] text-[var(--tui-ink-muted)]">
-                v{meta?.version || '2.5.1'}
-              </span>
-            </div>
-            <p className="text-[11px] text-[var(--tui-ink-muted)] leading-relaxed">
-              {meta?.description ||
-                'Precision SNMP simulator, MIB compiler, OID walker, and trap operations workbench.'}
-            </p>
-            <div className="text-[11px] font-mono text-[var(--tui-ink-muted)] pt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
-              {meta?.author && <span>Author: {meta.author} ·</span>}
-              <span>Workbench Runtime</span>
-            </div>
-          </div>
-        </section>
+          )}
+        </div>
       </div>
     </div>
   );
