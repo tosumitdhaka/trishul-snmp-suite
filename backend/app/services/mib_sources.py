@@ -352,17 +352,15 @@ class ShellMibSourceService:
         compile_results: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         selected = set(selected_targets)
-        by_module = {
-            str(row.get("module_name") or "").strip(): row
-            for row in (compile_results or [])
-            if str(row.get("module_name") or "").strip()
-        }
-        failed_module_names = [
-            str(row.get("module_name") or "").strip()
-            for row in (compile_results or [])
-            if str(row.get("status") or "").lower() in {"failed", "invalid", "missing", "missing_deps"}
-            and str(row.get("module_name") or "").strip()
-        ]
+        failed_by_module: dict[str, dict[str, Any]] = {}
+        failed_module_names: list[str] = []
+        for row in (compile_results or []):
+            mod_name = str(row.get("name") or row.get("module_name") or "").strip()
+            mod_status = str(row.get("status_label") or row.get("status") or "").strip().lower()
+            if mod_name and mod_status in {"failed", "invalid", "missing", "missing_deps"}:
+                failed_by_module[mod_name] = row
+                if mod_name not in failed_module_names:
+                    failed_module_names.append(mod_name)
         rows: list[dict[str, Any]] = []
         for entry in batch["files"]:
             mib_name = str(entry.get("mib_name") or "").strip()
@@ -378,21 +376,21 @@ class ShellMibSourceService:
                 )
                 continue
             if mib_name in selected:
-                if status == "failed" and by_module and mib_name in by_module:
-                    mod_row = by_module[mib_name]
-                    mod_status = str(mod_row.get("status") or "").lower()
-                    if mod_status in {"failed", "invalid", "missing", "missing_deps"}:
+                if status == "failed" and failed_by_module:
+                    if mib_name in failed_by_module:
+                        mod_row = failed_by_module[mib_name]
                         payload: dict[str, Any] = {
                             "filename": entry["filename"],
                             "mib_name": mib_name,
                             "status": "failed",
                             "error": str(mod_row.get("error") or error or "Compile failed."),
                         }
-                        if mod_row.get("missing_deps"):
-                            payload["missing_deps"] = list(mod_row["missing_deps"])
+                        missing_deps = mod_row.get("missing_dependencies") or mod_row.get("missing_deps")
+                        if missing_deps:
+                            payload["missing_deps"] = list(missing_deps)
                         rows.append(payload)
                         continue
-                    # Module compiled cleanly, but the bundle failed due to another module.
+                    # Module did not fail; bundle was not activated because other module(s) failed.
                     other_label = ", ".join(failed_module_names[:5]) or "another module"
                     if len(failed_module_names) > 5:
                         other_label += f" (+{len(failed_module_names) - 5} more)"

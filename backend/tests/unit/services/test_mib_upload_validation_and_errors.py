@@ -57,11 +57,12 @@ def test_upload_per_module_error_attribution_does_not_blame_healthy_mibs(isolate
             raise BundleServiceError(
                 "BAD-VENDOR-MIB: Failed to parse MIB at line 10",
                 result_rows=[
-                    {"module_name": "GOOD-VENDOR-MIB", "status": "compiled", "error": None},
                     {
-                        "module_name": "BAD-VENDOR-MIB",
+                        "name": "BAD-VENDOR-MIB",
                         "status": "failed",
+                        "status_label": "invalid",
                         "error": "Failed to parse MIB at line 10",
+                        "missing_dependencies": [],
                     },
                 ],
             )
