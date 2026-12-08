@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Self-hosted SNMP lab, MIB manager, and telemetry workbench.</strong><br />
-  Replace Net-SNMP CLI, <code>snmpsim</code>, <code>snmptrapd</code>, and iReasoning MIB Browser with one fast, container-ready web shell built on FastAPI, React 19, and pure-Python <code>trishul-smi</code> / <code>trishul-snmp</code>.
+  Replace Net-SNMP CLI, <code>snmpsim</code>, <code>snmptrapd</code>, and iReasoning MIB Browser with one fast, container-ready web shell built on FastAPI, React 19, and pure-Python <a href="https://github.com/tosumitdhaka/trishul-smi"><code>trishul-smi</code></a> / <a href="https://github.com/tosumitdhaka/trishul-snmp"><code>trishul-snmp</code></a>.
 </p>
 
 <p align="center">
@@ -19,6 +19,12 @@
 </p>
 
 <p align="center">
+  <a href="https://pypi.org/project/trishul-smi/"><img src="https://img.shields.io/pypi/dm/trishul-smi?style=for-the-badge&label=trishul-smi%20PyPI" alt="trishul-smi PyPI Monthly Downloads" /></a>
+  <a href="https://pypi.org/project/trishul-snmp/"><img src="https://img.shields.io/pypi/dm/trishul-snmp?style=for-the-badge&label=trishul-snmp%20PyPI" alt="trishul-snmp PyPI Monthly Downloads" /></a>
+</p>
+
+<p align="center">
+  <a href="#trishul-snmp-stack">Stack</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#workspaces">Workspaces</a> ·
   <a href="#performance">Performance</a> ·
@@ -28,6 +34,16 @@
 </p>
 
 > **Need custom integration, MIB/telemetry workflows, or production deployment support?** I offer fixed-scope engineering sprints and 48-hour fixes: [trishul-dev.com/hire](https://www.trishul-dev.com/hire)
+
+## Trishul SNMP Stack
+
+Trishul SNMP Suite builds on two standalone pure-Python libraries that together provide a modern, actively maintained replacement for legacy `pysnmp`, `pysmi`, and `snmpsim`:
+
+| Project | Role | Replaces |
+|---|---|---|
+| **[trishul-snmp-suite](https://github.com/tosumitdhaka/trishul-snmp-suite)** *(this repo)* | Self-hosted web workbench (FastAPI + React 19) for MIB management, browsing, walking, simulation, and trap workflows | iReasoning MIB Browser, `snmptrapd`, ad-hoc CLI scripts |
+| **[trishul-snmp](https://github.com/tosumitdhaka/trishul-snmp)** ([PyPI](https://pypi.org/project/trishul-snmp/)) | Async pure-Python SNMPv1/v2c/v3 runtime, client pool, trap engine, and UDP agent simulator | `pysnmp`, `snmpsim`, Net-SNMP CLI |
+| **[trishul-smi](https://github.com/tosumitdhaka/trishul-smi)** ([PyPI](https://pypi.org/project/trishul-smi/)) | Pure-Python SMIv1/SMIv2 MIB compiler, dependency resolver, `.tsmi` cache builder, and SARIF linter | `pysmi`, `smilint` |
 
 ## Quick Start
 
