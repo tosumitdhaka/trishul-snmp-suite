@@ -738,18 +738,19 @@ export const MibsWorkspace: React.FC = () => {
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="px-3 py-1.5 rounded-md text-xs font-medium border border-[var(--tui-border-control)] bg-[var(--tui-bg-subtle)] text-[var(--tui-ink-primary)] hover:bg-[var(--tui-bg-hover)] cursor-pointer"
-              >
-                Choose Files
-              </button>
-              <button
-                type="button"
-                onClick={() => setUploadDrawerOpen(true)}
+                onClick={() => {
+                  if (pendingFiles.length > 0) {
+                    setUploadDrawerOpen(true);
+                  } else {
+                    fileInputRef.current?.click();
+                  }
+                }}
                 className="tui-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" />
-                Upload MIBs
+                {pendingFiles.length > 0
+                  ? `Review Staged (${pendingFiles.length})`
+                  : 'Upload MIBs'}
               </button>
             </div>
             <input
