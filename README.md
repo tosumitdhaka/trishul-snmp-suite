@@ -1,37 +1,28 @@
-<p align="center">
-  <img src="./assets/cover.svg" alt="Trishul SNMP Suite v2.5.1" width="100%" />
-</p>
+<div align="center">
 
-<h1 align="center">🔱 Trishul SNMP Suite</h1>
+<img src="./assets/cover.svg" alt="Trishul SNMP Suite" width="100%" />
 
-<p align="center">
-  <strong>Self-hosted SNMP lab, MIB manager, and telemetry workbench.</strong><br />
-  Replace Net-SNMP CLI, <code>snmpsim</code>, <code>snmptrapd</code>, and iReasoning MIB Browser with one fast, container-ready web shell built on FastAPI, React 19, and pure-Python <a href="https://github.com/tosumitdhaka/trishul-smi"><code>trishul-smi</code></a> / <a href="https://github.com/tosumitdhaka/trishul-snmp"><code>trishul-snmp</code></a>.
-</p>
+# Trishul SNMP Suite
 
-<p align="center">
-  <a href="https://github.com/tosumitdhaka/trishul-snmp-suite/releases/latest"><img src="https://img.shields.io/github/v/release/tosumitdhaka/trishul-snmp-suite?style=for-the-badge&color=f59e0b" alt="Latest Release" /></a>
-  <a href="https://github.com/tosumitdhaka/trishul-snmp-suite/stargazers"><img src="https://img.shields.io/github/stars/tosumitdhaka/trishul-snmp-suite?style=for-the-badge" alt="GitHub Stars" /></a>
-  <a href="https://github.com/tosumitdhaka/trishul-snmp-suite/network"><img src="https://img.shields.io/github/forks/tosumitdhaka/trishul-snmp-suite?style=for-the-badge" alt="GitHub Forks" /></a>
-  <a href="https://github.com/tosumitdhaka/trishul-snmp-suite/issues"><img src="https://img.shields.io/github/issues/tosumitdhaka/trishul-snmp-suite?style=for-the-badge" alt="GitHub Issues" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/tosumitdhaka/trishul-snmp-suite?style=for-the-badge" alt="License" /></a>
-  <a href="https://github.com/tosumitdhaka?tab=packages&repo_name=trishul-snmp-suite"><img src="https://img.shields.io/badge/GHCR-Packages-blue?style=for-the-badge&logo=github" alt="GHCR" /></a>
-</p>
+**Self-hosted SNMP lab, MIB manager, and telemetry workbench.**
 
-<p align="center">
-  <a href="https://pypi.org/project/trishul-smi/"><img src="https://img.shields.io/pypi/dm/trishul-smi?style=for-the-badge&label=trishul-smi%20PyPI" alt="trishul-smi PyPI Monthly Downloads" /></a>
-  <a href="https://pypi.org/project/trishul-snmp/"><img src="https://img.shields.io/pypi/dm/trishul-snmp?style=for-the-badge&label=trishul-snmp%20PyPI" alt="trishul-snmp PyPI Monthly Downloads" /></a>
-</p>
+[![GitHub Release](https://img.shields.io/github/v/release/tosumitdhaka/trishul-snmp-suite?style=flat&color=E8792A)](https://github.com/tosumitdhaka/trishul-snmp-suite/releases)
+[![GHCR Latest](https://ghcr-badge.egpl.dev/tosumitdhaka/trishul-snmp-suite/latest_tag?trim=major&label=ghcr)](https://github.com/tosumitdhaka/trishul-snmp-suite/pkgs/container/trishul-snmp-suite)
+[![GHCR Image Size](https://ghcr-badge.egpl.dev/tosumitdhaka/trishul-snmp-suite/size)](https://github.com/tosumitdhaka/trishul-snmp-suite/pkgs/container/trishul-snmp-suite)
+[![CI](https://img.shields.io/github/actions/workflow/status/tosumitdhaka/trishul-snmp-suite/ci.yml?branch=main&style=flat)](https://github.com/tosumitdhaka/trishul-snmp-suite/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/github/license/tosumitdhaka/trishul-snmp-suite?style=flat&color=16A34A)](LICENSE)
 
-<p align="center">
-  <a href="#trishul-snmp-stack">Stack</a> ·
-  <a href="#quick-start">Quick Start</a> ·
-  <a href="#workspaces">Workspaces</a> ·
-  <a href="#performance">Performance</a> ·
-  <a href="#architecture--embedding">Architecture</a> ·
-  <a href="#documentation">Documentation</a> ·
-  <a href="#commercial-support--custom-work">Commercial Support</a>
-</p>
+[![GitHub Stars](https://img.shields.io/github/stars/tosumitdhaka/trishul-snmp-suite?style=flat&logo=github&color=F59E0B)](https://github.com/tosumitdhaka/trishul-snmp-suite/stargazers)
+[![trishul-smi PyPI](https://img.shields.io/pypi/dm/trishul-smi?style=flat&label=trishul-smi%20monthly&color=0EA5E9)](https://pypistats.org/packages/trishul-smi)
+[![trishul-snmp PyPI](https://img.shields.io/pypi/dm/trishul-snmp?style=flat&label=trishul-snmp%20monthly&color=0EA5E9)](https://pypistats.org/packages/trishul-snmp)
+
+**Single 73 MiB container** · **MIB Manager + SNMP Lab** · **SNMPv1/v2c/v3** · **Zero Net-SNMP deps**
+
+[Quick Start](#quick-start) · [Workspaces](#workspaces) · [Performance](#performance) · [Architecture](#architecture--embedding) · [Documentation](#documentation) · [Commercial Support](https://www.trishul-dev.com/hire)
+
+<sub>Part of the <a href="https://www.trishul-dev.com">Trishul Ecosystem</a> · Container registry: <a href="https://github.com/tosumitdhaka/trishul-snmp-suite/pkgs/container/trishul-snmp-suite">GHCR</a></sub>
+
+</div>
 
 > **Need custom integration, MIB/telemetry workflows, or production deployment support?** I offer fixed-scope engineering sprints and 48-hour fixes: [trishul-dev.com/hire](https://www.trishul-dev.com/hire)
 
