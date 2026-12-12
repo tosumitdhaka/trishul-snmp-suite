@@ -1,7 +1,5 @@
 <div align="center">
 
-<img src="./assets/cover.svg" alt="Trishul SNMP Suite" width="100%" />
-
 # Trishul SNMP Suite
 
 **Self-hosted SNMP lab, MIB manager, and telemetry workbench.**
@@ -25,6 +23,9 @@
 </div>
 
 > **Need custom integration, MIB/telemetry workflows, or production deployment support?** I offer fixed-scope engineering sprints and 48-hour fixes: [trishul-dev.com/hire](https://www.trishul-dev.com/hire)
+
+
+<img src="./assets/cover.svg" alt="Trishul SNMP Suite" width="100%" />
 
 ## Trishul SNMP Stack
 
