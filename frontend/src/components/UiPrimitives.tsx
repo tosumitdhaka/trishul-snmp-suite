@@ -87,7 +87,7 @@ export const SwitchToggle: React.FC<{
     onClick={() => {
       if (!disabled) onChange(!checked);
     }}
-    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
       checked
         ? 'bg-[var(--tui-brand)] border-[var(--tui-brand-strong)]'
         : 'bg-[var(--tui-bg-muted)] border-[var(--tui-border-control)]'
@@ -95,9 +95,9 @@ export const SwitchToggle: React.FC<{
   >
     <span
       aria-hidden="true"
-      className={`pointer-events-none inline-block h-3.5 w-3.5 rounded-full shadow-xs transition-transform ${
+      className={`pointer-events-none inline-block h-4 w-4 rounded-full shadow-xs transition-transform ${
         checked
-          ? 'translate-x-[18px] bg-[var(--on-accent)]'
+          ? 'translate-x-[22px] bg-[var(--on-accent)]'
           : 'translate-x-[2px] bg-[var(--tui-ink-muted)]'
       }`}
     />
@@ -147,7 +147,7 @@ export const SecretInput: React.FC<{
         minLength={minLength}
         autoComplete={autoComplete}
         aria-label={ariaLabel}
-        className={`w-full h-8 pl-2.5 pr-8 rounded-md font-mono text-xs bg-[var(--tui-bg-surface)] text-[var(--tui-ink-primary)] border border-[var(--tui-border-control)] disabled:opacity-60 disabled:cursor-not-allowed ${className}`}
+        className={`w-full h-8 pl-2.5 pr-9 rounded-md font-mono text-xs bg-[var(--tui-bg-surface)] text-[var(--tui-ink-primary)] border border-[var(--tui-border-control)] disabled:opacity-60 disabled:cursor-not-allowed ${className}`}
       />
       <button
         type="button"
@@ -156,7 +156,7 @@ export const SecretInput: React.FC<{
         aria-pressed={revealed}
         aria-label={revealed ? `Hide ${toggleLabel}` : `Show ${toggleLabel}`}
         title={revealed ? `Hide ${toggleLabel}` : `Show ${toggleLabel}`}
-        className="absolute right-1.5 p-1 rounded text-[var(--tui-ink-muted)] hover:text-[var(--tui-ink-primary)] disabled:opacity-50 cursor-pointer"
+        className="absolute right-1 w-6 h-6 inline-flex items-center justify-center rounded text-[var(--tui-ink-muted)] hover:text-[var(--tui-ink-primary)] disabled:opacity-50 cursor-pointer"
       >
         {revealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
       </button>
@@ -257,7 +257,7 @@ export const ToastStack: React.FC = () => {
             type="button"
             onClick={() => dismissToast(t.id)}
             aria-label="Dismiss notification"
-            className="text-[var(--tui-ink-muted)] hover:text-[var(--tui-ink-primary)] p-0.5 cursor-pointer"
+            className="text-[var(--tui-ink-muted)] hover:text-[var(--tui-ink-primary)] min-w-6 min-h-6 inline-flex items-center justify-center shrink-0 rounded cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
