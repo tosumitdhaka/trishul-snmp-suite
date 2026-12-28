@@ -9,6 +9,7 @@
 [![GHCR Image Size](https://ghcr-badge.egpl.dev/tosumitdhaka/trishul-snmp-suite/size)](https://github.com/tosumitdhaka/trishul-snmp-suite/pkgs/container/trishul-snmp-suite)
 [![CI](https://img.shields.io/github/actions/workflow/status/tosumitdhaka/trishul-snmp-suite/ci.yml?branch=main&style=flat&label=CI)](https://github.com/tosumitdhaka/trishul-snmp-suite/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/github/license/tosumitdhaka/trishul-snmp-suite?style=flat&color=16A34A)](LICENSE)
+[![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/tosumitdhaka/badge.svg)](https://hub.xerj.org/contributors/tosumitdhaka)
 
 [![GitHub Stars](https://img.shields.io/github/stars/tosumitdhaka/trishul-snmp-suite?style=flat&logo=github&color=F59E0B)](https://github.com/tosumitdhaka/trishul-snmp-suite/stargazers)
 [![trishul-smi monthly](https://img.shields.io/pypi/dm/trishul-smi?style=flat&label=trishul-smi%20monthly&color=0EA5E9)](https://pypistats.org/packages/trishul-smi)
