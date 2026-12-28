@@ -44,8 +44,10 @@ def _origin_allowed(websocket: WebSocket) -> bool:
 
 
 def _extract_ws_token(websocket: WebSocket) -> tuple[str | None, str | None]:
-    """Extract auth token preferring headers/subprotocol over query string.
+    """Extract auth token from Authorization header or Sec-WebSocket-Protocol.
 
+    Query-string ``?token=`` fallback is intentionally disallowed to prevent
+    token leakage via server access logs, browser history, and proxies.
     Returns ``(token, accepted_subprotocol)``.
     """
     headers = getattr(websocket, "headers", None) or {}
@@ -66,8 +68,7 @@ def _extract_ws_token(websocket: WebSocket) -> tuple[str | None, str | None]:
         if len(parts) >= 2 and parts[0].lower() == "trishul-auth" and parts[1]:
             return parts[1], parts[0]
 
-    query_token = websocket.query_params.get("token")
-    return (query_token if query_token else None), None
+    return None, None
 
 
 @router.websocket("/ws")
