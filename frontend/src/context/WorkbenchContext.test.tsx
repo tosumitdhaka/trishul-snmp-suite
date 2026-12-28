@@ -14,7 +14,7 @@ describe('WorkbenchContext confirm() & telemetry isolation', () => {
       new Response(
         JSON.stringify({
           name: 'Trishul SNMP Suite',
-          version: '2.5.2',
+          version: '2.5.3',
           author: 'Test',
           description: 'Test suite',
         }),
@@ -294,8 +294,10 @@ describe('WorkbenchContext confirm() & telemetry isolation', () => {
       onclose: ((ev: { code: number }) => void) | null = null;
       onerror: (() => void) | null = null;
       url: string;
-      constructor(url: string) {
+      protocols?: string | string[];
+      constructor(url: string, protocols?: string | string[]) {
         this.url = url;
+        this.protocols = protocols;
         MockWebSocket.instances.push(this);
       }
       send = vi.fn();
@@ -331,8 +333,9 @@ describe('WorkbenchContext confirm() & telemetry isolation', () => {
 
       const expectedProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       expect(MockWebSocket.instances[0].url).toBe(
-        `${expectedProto}//${window.location.host}/api/apps/core/ws?token=custom-core-token`
+        `${expectedProto}//${window.location.host}/api/apps/core/ws`
       );
+      expect(MockWebSocket.instances[0].protocols).toEqual(['trishul-auth', 'custom-core-token']);
     } finally {
       vi.stubGlobal('WebSocket', origWs);
     }

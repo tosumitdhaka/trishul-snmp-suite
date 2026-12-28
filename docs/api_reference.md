@@ -18,7 +18,7 @@ no separate `v2` surface for simulator, catalog, runtime, or history.
 
 ## WebSocket
 
-`GET /api/ws?token=<session-token>` — WebSocket handshake
+`GET /api/ws` — WebSocket handshake (authenticated via `Sec-WebSocket-Protocol: trishul-auth, <session-token>` or `Authorization: Bearer <session-token>`; `?token=` query-parameter auth is rejected with close code `4001`)
 
 The browser sends `ping` keepalives; the server replies with `pong`.
 

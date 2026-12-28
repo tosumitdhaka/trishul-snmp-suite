@@ -17,6 +17,7 @@ vi.mock('../context/WorkbenchContext', () => ({
     setRecentTraps: mockSetRecentTraps,
     trapsPaused: false,
     setTrapsPaused: mockSetTrapsPaused,
+    bufferedTrapCount: 0,
     handoff: null,
     clearHandoff: mockClearHandoff,
     refreshLiveState: mockRefreshLiveState,

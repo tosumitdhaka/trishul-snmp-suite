@@ -49,7 +49,10 @@ def test_asgi_auth_websocket_lifecycle_and_origin_enforcement(isolated_db, monke
 
     with TestClient(app) as client:
         # Invalid WS token receives explicit 4001 close code (accept-before-close).
-        with client.websocket_connect("/api/ws?token=invalid-token") as ws:
+        with client.websocket_connect(
+            "/api/ws",
+            subprotocols=["trishul-auth", "invalid-token"],
+        ) as ws:
             with pytest.raises(WebSocketDisconnect) as excinfo:
                 ws.receive_text()
             assert excinfo.value.code == 4001
@@ -57,7 +60,8 @@ def test_asgi_auth_websocket_lifecycle_and_origin_enforcement(isolated_db, monke
         # Disallowed Origin is rejected with 1008.
         with pytest.raises(WebSocketDisconnect) as origin_exc:
             with client.websocket_connect(
-                "/api/ws?token=invalid-token",
+                "/api/ws",
+                subprotocols=["trishul-auth", "invalid-token"],
                 headers={"origin": "https://attacker.example"},
             ):
                 pass
@@ -72,9 +76,19 @@ def test_asgi_auth_websocket_lifecycle_and_origin_enforcement(isolated_db, monke
         token = login_resp.json()["token"]
         assert len(token) >= 40
 
-        # Valid WS connection receives initial full_state and answers ping with pong.
+        # Query-string ?token= fallback is rejected with 4001.
         with client.websocket_connect(
             f"/api/ws?token={token}",
+            headers={"origin": "http://localhost:8000"},
+        ) as ws:
+            with pytest.raises(WebSocketDisconnect) as query_exc:
+                ws.receive_text()
+            assert query_exc.value.code == 4001
+
+        # Valid WS connection via Sec-WebSocket-Protocol receives initial full_state and answers ping with pong.
+        with client.websocket_connect(
+            "/api/ws",
+            subprotocols=["trishul-auth", token],
             headers={"origin": "http://localhost:8000"},
         ) as ws:
             initial = ws.receive_json()
