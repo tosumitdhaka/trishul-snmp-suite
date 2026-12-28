@@ -321,9 +321,14 @@ def juniper_source_files(directory: Path) -> list[Path]:
 
 
 async def measure_ws_handshake(base_url: str, token: str) -> dict[str, Any]:
-    ws_url = base_url.replace("http://", "ws://").replace("https://", "wss://") + f"/api/ws?token={token}"
+    ws_url = base_url.replace("http://", "ws://").replace("https://", "wss://") + "/api/ws"
     started = time.perf_counter()
-    async with websockets.connect(ws_url, open_timeout=10, max_size=10_000_000) as websocket:
+    async with websockets.connect(
+        ws_url,
+        subprotocols=["trishul-auth", token],
+        open_timeout=10,
+        max_size=10_000_000,
+    ) as websocket:
         raw = await asyncio.wait_for(websocket.recv(), timeout=10)
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         message = json.loads(raw)
@@ -340,8 +345,13 @@ async def measure_ws_trap_delivery(
     send_trap: Callable[[], dict[str, Any]],
     timeout_s: float = 15.0,
 ) -> dict[str, Any]:
-    ws_url = base_url.replace("http://", "ws://").replace("https://", "wss://") + f"/api/ws?token={token}"
-    async with websockets.connect(ws_url, open_timeout=10, max_size=10_000_000) as websocket:
+    ws_url = base_url.replace("http://", "ws://").replace("https://", "wss://") + "/api/ws"
+    async with websockets.connect(
+        ws_url,
+        subprotocols=["trishul-auth", token],
+        open_timeout=10,
+        max_size=10_000_000,
+    ) as websocket:
         first = json.loads(await asyncio.wait_for(websocket.recv(), timeout=10))
         started = time.perf_counter()
         send_result = await asyncio.to_thread(send_trap)

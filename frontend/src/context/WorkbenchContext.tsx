@@ -74,6 +74,7 @@ interface WorkbenchContextValue {
   mibRefreshVersion: number;
   trapsPaused: boolean;
   setTrapsPaused: React.Dispatch<React.SetStateAction<boolean>>;
+  bufferedTrapCount: number;
   refreshLiveState: () => Promise<void>;
   mergeMibSummary: (partial: Partial<MibSummary>) => void;
   clearLocalSimulatorLogs: () => void;
@@ -121,6 +122,8 @@ const WS_PONG_TIMEOUT_MS = 5000;
 const WS_RECONNECT_BASE_MS = 1000;
 const WS_RECONNECT_MAX_MS = 30000;
 const REST_OFFLINE_POLL_MS = 5000;
+const MAX_RECENT_TRAPS = 250;
+const MAX_BUFFERED_TRAPS = MAX_RECENT_TRAPS;
 
 function workspaceFromLocation(): WorkspaceId {
   const path = window.location.pathname.replace(/^\/(?:next\/?)?/, '').replace(/\/+$/, '');
@@ -145,11 +148,10 @@ function getInitialTheme(): ThemeMode {
   return 'light';
 }
 
-function buildCoreWebSocketUrl(token: string): string {
+function buildCoreWebSocketUrl(): string {
   const coreBase = getApiBases().core.replace(/\/+$/, '');
   const wsUrl = new URL(`${coreBase}/ws`, window.location.origin);
   wsUrl.protocol = wsUrl.protocol === 'https:' || wsUrl.protocol === 'wss:' ? 'wss:' : 'ws:';
-  wsUrl.searchParams.set('token', token);
   return wsUrl.toString();
 }
 
@@ -170,9 +172,30 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [mibSummary, setMibSummary] = useState<MibSummary | null>(null);
   const [mibRefreshVersion, setMibRefreshVersion] = useState(0);
   const [trapsPaused, setTrapsPaused] = useState(false);
+  const [bufferedTrapCount, setBufferedTrapCount] = useState(0);
+  const bufferedTrapsRef = useRef<ReceivedTrapEvent[]>([]);
   const trapsPausedRef = useRef(trapsPaused);
   useEffect(() => {
+    const wasPaused = trapsPausedRef.current;
     trapsPausedRef.current = trapsPaused;
+    if (wasPaused && !trapsPaused && bufferedTrapsRef.current.length > 0) {
+      const pending = bufferedTrapsRef.current;
+      bufferedTrapsRef.current = [];
+      setBufferedTrapCount(0);
+      telemetryStore.setRecentTraps((prev) => {
+        const seenIds = new Set<number | string>();
+        const merged: ReceivedTrapEvent[] = [];
+        for (const item of [...pending, ...prev]) {
+          if (item.id != null) {
+            if (seenIds.has(item.id)) continue;
+            seenIds.add(item.id);
+          }
+          merged.push(item);
+          if (merged.length >= MAX_RECENT_TRAPS) break;
+        }
+        return merged;
+      });
+    }
   }, [trapsPaused]);
 
   // Monotonic sequence counters prevent stale REST polls from clobbering newer WS events
@@ -201,6 +224,8 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     domainSeqRef.current.mibs = seq;
     domainSeqRef.current.logs = seq;
     domainSeqRef.current.traps = seq;
+    bufferedTrapsRef.current = [];
+    setBufferedTrapCount(0);
     setMibSummary(null);
     telemetryStore.clearTelemetry();
   }, []);
@@ -526,7 +551,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return;
       }
       telemetryStore.setWsStatus('connecting');
-      const socket = new WebSocket(buildCoreWebSocketUrl(token));
+      const socket = new WebSocket(buildCoreWebSocketUrl(), ['trishul-auth', token]);
       ws = socket;
 
       socket.onopen = () => {
@@ -619,12 +644,20 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               appendBatchedSimulatorLog(prev, msg.entry as Partial<SimulatorLogEntry>)
             );
           } else if (type === 'trap' && msg.trap) {
-            if (!trapsPausedRef.current) {
-              const incoming = msg.trap as ReceivedTrapEvent;
-              domainSeqRef.current.traps = ++liveSeqRef.current;
+            const incoming = msg.trap as ReceivedTrapEvent;
+            domainSeqRef.current.traps = ++liveSeqRef.current;
+            if (trapsPausedRef.current) {
+              const prevBuf = bufferedTrapsRef.current;
+              if (incoming.id != null && prevBuf.some((t) => t.id === incoming.id)) {
+                return;
+              }
+              const nextBuf = [incoming, ...prevBuf].slice(0, MAX_BUFFERED_TRAPS);
+              bufferedTrapsRef.current = nextBuf;
+              setBufferedTrapCount(nextBuf.length);
+            } else {
               telemetryStore.setRecentTraps((prev) => {
                 if (incoming.id != null && prev.some((t) => t.id === incoming.id)) return prev;
-                return [incoming, ...prev].slice(0, 250);
+                return [incoming, ...prev].slice(0, MAX_RECENT_TRAPS);
               });
             }
           } else if (type === 'reauth_required') {
@@ -783,6 +816,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       mibRefreshVersion,
       trapsPaused,
       setTrapsPaused,
+      bufferedTrapCount,
       refreshLiveState,
       mergeMibSummary,
       clearLocalSimulatorLogs,
@@ -814,6 +848,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       mibSummary,
       mibRefreshVersion,
       trapsPaused,
+      bufferedTrapCount,
       refreshLiveState,
       mergeMibSummary,
       clearLocalSimulatorLogs,
