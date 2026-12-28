@@ -11,6 +11,7 @@ import {
   Copy,
   Download,
   Eye,
+  EyeOff,
   Pause,
   Play,
   Plus,
@@ -98,6 +99,7 @@ export const TrapsWorkspace: React.FC = () => {
     setRecentTraps,
     trapsPaused,
     setTrapsPaused,
+    bufferedTrapCount,
     handoff,
     clearHandoff,
     refreshLiveState,
@@ -174,6 +176,7 @@ export const TrapsWorkspace: React.FC = () => {
   const [decodeSourceHost, setDecodeSourceHost] = useState('');
   const [decodeSourcePort, setDecodeSourcePort] = useState('');
   const [decodeResult, setDecodeResult] = useState<DecodeTrapResponse | null>(null);
+  const [decodeCommunityRevealed, setDecodeCommunityRevealed] = useState(false);
   const [decoding, setDecoding] = useState(false);
 
   useEffect(() => {
@@ -604,10 +607,32 @@ export const TrapsWorkspace: React.FC = () => {
   };
 
   const handleDownloadAllJson = async () => {
+    const EXPORT_PAGE_SIZE = 200;
+    const MAX_EXPORT_ROWS = 10000;
     try {
-      const fetchLimit = Math.max(trapTotal || 100, 1000);
-      const res = await api.listReceivedTraps(fetchLimit, 0);
-      const rows = res.data || res.traps || [];
+      const allRows: ReceivedTrapEvent[] = [];
+      const seenIds = new Set<number | string>();
+      let offset = 0;
+      let expectedTotal: number | null = trapTotal;
+      while (allRows.length < MAX_EXPORT_ROWS) {
+        const res = await api.listReceivedTraps(EXPORT_PAGE_SIZE, offset);
+        const page = res.data || res.traps || [];
+        for (const row of page) {
+          if (row.id != null) {
+            if (seenIds.has(row.id)) continue;
+            seenIds.add(row.id);
+          }
+          allRows.push(row);
+          if (allRows.length >= MAX_EXPORT_ROWS) break;
+        }
+        if (typeof res.total === 'number' && Number.isFinite(res.total)) {
+          expectedTotal = res.total;
+        }
+        if (page.length < EXPORT_PAGE_SIZE) break;
+        offset += page.length;
+        if (expectedTotal != null && offset >= expectedTotal) break;
+      }
+      const rows = allRows.slice(0, MAX_EXPORT_ROWS);
       downloadTextFile(
         `received-traps-${Date.now()}.json`,
         JSON.stringify(rows, null, 2),
@@ -636,6 +661,7 @@ export const TrapsWorkspace: React.FC = () => {
         source_host: decodeSourceHost.trim() || null,
         source_port: portNum,
       });
+      setDecodeCommunityRevealed(false);
       setDecodeResult(res);
       notify('BER payload decoded.', 'success');
     } catch (err) {
@@ -1281,7 +1307,13 @@ export const TrapsWorkspace: React.FC = () => {
                 }`}
               >
                 {trapsPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
-                <span>{trapsPaused ? 'Resume' : 'Pause'}</span>
+                <span>
+                  {trapsPaused
+                    ? bufferedTrapCount > 0
+                      ? `Resume (${bufferedTrapCount})`
+                      : 'Resume'
+                    : 'Pause'}
+                </span>
               </button>
 
               <button
@@ -1736,7 +1768,10 @@ export const TrapsWorkspace: React.FC = () => {
       {/* BER Payload Decoder Drawer */}
       <SlideDrawer
         open={decodeOpen}
-        onClose={() => setDecodeOpen(false)}
+        onClose={() => {
+          setDecodeOpen(false);
+          setDecodeCommunityRevealed(false);
+        }}
         title="Decode BER SNMP Trap Payload"
         subtitle="Paste raw hexadecimal or Base64 SNMPv1/v2c BER packet bytes"
       >
@@ -1829,8 +1864,33 @@ export const TrapsWorkspace: React.FC = () => {
                       </span>
                     )}
                     {decodeResult.event.community && (
-                      <span className="font-mono text-[var(--tui-ink-muted)]">
-                        community: <code className="text-[var(--tui-ink-primary)]">{decodeResult.event.community}</code>
+                      <span className="inline-flex items-center gap-1 font-mono text-[var(--tui-ink-muted)]">
+                        community:{' '}
+                        <code className="text-[var(--tui-ink-primary)]">
+                          {decodeCommunityRevealed ? decodeResult.event.community : COMMUNITY_MASK}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => setDecodeCommunityRevealed((prev) => !prev)}
+                          aria-pressed={decodeCommunityRevealed}
+                          aria-label={
+                            decodeCommunityRevealed
+                              ? 'Hide decoded community string'
+                              : 'Show decoded community string'
+                          }
+                          title={
+                            decodeCommunityRevealed
+                              ? 'Hide decoded community string'
+                              : 'Show decoded community string'
+                          }
+                          className="w-6 h-6 inline-flex items-center justify-center rounded text-[var(--tui-ink-muted)] hover:text-[var(--tui-ink-primary)] hover:bg-[var(--tui-bg-hover)] cursor-pointer"
+                        >
+                          {decodeCommunityRevealed ? (
+                            <EyeOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5" />
+                          )}
+                        </button>
                       </span>
                     )}
                     {decodeResult.event.source_address && (
@@ -1908,7 +1968,12 @@ export const TrapsWorkspace: React.FC = () => {
                   Raw decoded JSON
                 </summary>
                 <pre className="mt-2 p-3 rounded-lg border border-[var(--tui-terminal-border)] bg-[var(--tui-bg-terminal)] text-[var(--tui-terminal-text)] font-mono text-xs overflow-auto max-h-72">
-                  {JSON.stringify(decodeResult, null, 2)}
+                  {JSON.stringify(
+                    decodeResult,
+                    (key, val) =>
+                      key === 'community' && !decodeCommunityRevealed && val ? COMMUNITY_MASK : val,
+                    2
+                  )}
                 </pre>
               </details>
             </div>
