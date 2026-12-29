@@ -177,10 +177,16 @@ describe('API base path configuration', () => {
     }));
     vi.stubGlobal('fetch', fetchMock);
     const result = await api.exportReceivedTraps();
-    const read = new FileReader();
-    const contents = new Promise(resolve => { read.onload = () => resolve(read.result); });
-    read.readAsText(result.blob);
-    expect(await contents).toBe(body);
+    // Node 22 returns a native Blob; older jsdom bundles may return one
+    // without text(). Use the reader belonging to the actual Blob.
+    const contents = typeof result.blob.text === 'function'
+      ? await result.blob.text()
+      : await new Promise(resolve => {
+          const read = new FileReader();
+          read.onload = () => resolve(read.result);
+          read.readAsText(result.blob);
+        });
+    expect(contents).toBe(body);
     expect(result.filename).toBe('received-traps.json');
     expect(fetchMock).toHaveBeenCalledWith('/api/traps/export', expect.objectContaining({
       method: 'GET',
