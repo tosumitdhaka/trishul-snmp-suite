@@ -53,6 +53,7 @@ def test_asgi_auth_websocket_lifecycle_and_origin_enforcement(isolated_db, monke
             "/api/ws",
             subprotocols=["trishul-auth", "invalid-token"],
         ) as ws:
+            assert ws.accepted_subprotocol == "trishul-auth"
             with pytest.raises(WebSocketDisconnect) as excinfo:
                 ws.receive_text()
             assert excinfo.value.code == 4001
@@ -91,6 +92,7 @@ def test_asgi_auth_websocket_lifecycle_and_origin_enforcement(isolated_db, monke
             subprotocols=["trishul-auth", token],
             headers={"origin": "http://localhost:8000"},
         ) as ws:
+            assert ws.accepted_subprotocol == "trishul-auth"
             initial = ws.receive_json()
             assert initial["type"] == "full_state"
             ws.send_text("ping")
@@ -145,3 +147,23 @@ def test_asgi_auth_websocket_lifecycle_and_origin_enforcement(isolated_db, monke
             headers={"X-Auth-Token": token},
         )
         assert check_resp.status_code == 401
+
+
+def test_trap_export_serves_authenticated_json_snapshot(isolated_db):
+    from app.main import create_app
+    from app.services.history import EventHistoryService
+
+    history = EventHistoryService(isolated_db["settings"])
+    for direction in ("received", "sent"):
+        history.record_event(direction=direction, pdu_type="trap", community="fixture-only", event={})
+    with TestClient(create_app()) as client:
+        assert client.get("/api/traps/export").status_code == 401
+        token = client.post("/api/settings/login", json={"username": "admin", "password": "admin123"}).json()["token"]
+        headers = {"X-Auth-Token": token}
+        export = client.get("/api/traps/export", headers=headers)
+        assert export.status_code == 200
+        assert export.headers["cache-control"] == "no-store"
+        rows = export.json()
+        assert len(rows) == 1
+        assert rows == client.get("/api/traps", headers=headers).json()["data"]
+        assert "fixture-only" not in export.text

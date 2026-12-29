@@ -29,6 +29,7 @@ import {
   COMMUNITY_MASK,
   defaultValueForVarbind,
   downloadTextFile,
+  downloadBlob,
   formatConstraintHint,
   formatRelativeTime,
   formatUptime,
@@ -96,7 +97,8 @@ const DEFAULT_VARBINDS = (): ComposerVarbind[] => [
 
 export const TrapsWorkspace: React.FC = () => {
   const {
-    setRecentTraps,
+    beginTrapSnapshot,
+    beginTrapRemoval,
     trapsPaused,
     setTrapsPaused,
     bufferedTrapCount,
@@ -157,6 +159,20 @@ export const TrapsWorkspace: React.FC = () => {
   const [trapOffset, setTrapOffset] = useState(0);
   const [trapTotal, setTrapTotal] = useState<number | null>(null);
   const [pagedTraps, setPagedTraps] = useState<ReceivedTrapEvent[]>([]);
+  const pageRequest = useRef(0);
+  const mounted = useRef(false);
+  const exportRequest = useRef<AbortController | null>(null);
+  const decodeRequest = useRef(0);
+  const [exporting, setExporting] = useState(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      pageRequest.current++;
+      decodeRequest.current++;
+      exportRequest.current?.abort();
+    };
+  }, []);
   const [loadingTraps, setLoadingTraps] = useState(false);
   const [sortCol, setSortCol] = useState<'time' | 'source'>('time');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
@@ -207,23 +223,26 @@ export const TrapsWorkspace: React.FC = () => {
 
   const loadTrapsPage = useCallback(
     async (offset = trapOffset) => {
+      const request = ++pageRequest.current;
+      const apply = offset === 0 ? beginTrapSnapshot() : null;
       setLoadingTraps(true);
       try {
         const res = await api.listReceivedTraps(TRAPS_PAGE_LIMIT, offset);
+        if (request !== pageRequest.current) return;
         const rows = res.data || res.traps || [];
         setTrapTotal(typeof res.total === 'number' ? res.total : rows.length);
-        if (offset === 0) {
-          setRecentTraps(rows);
+        if (apply) {
+          apply(rows);
         } else {
           setPagedTraps(rows);
         }
       } catch (err) {
-        notify(err instanceof Error ? err.message : 'Failed to load received traps', 'error');
+        if (request === pageRequest.current) notify(err instanceof Error ? err.message : 'Failed to load received traps', 'error');
       } finally {
-        setLoadingTraps(false);
+        if (request === pageRequest.current) setLoadingTraps(false);
       }
     },
-    [notify, setRecentTraps, trapOffset]
+    [notify, beginTrapSnapshot, trapOffset]
   );
 
   useEffect(() => {
@@ -575,8 +594,12 @@ export const TrapsWorkspace: React.FC = () => {
       return;
     }
     try {
+      const applyRemoval = beginTrapRemoval(id);
       await api.deleteReceivedTrap(id);
-      setRecentTraps((prev) => prev.filter((t) => t.id !== id));
+      applyRemoval();
+      if (!mounted.current) return;
+      pageRequest.current++;
+      setLoadingTraps(false);
       setPagedTraps((prev) => prev.filter((t) => t.id !== id));
       setTrapTotal((prev) => (prev != null ? Math.max(0, prev - 1) : prev));
       if (inspectedTrap?.id === id) setInspectedTrap(null);
@@ -594,8 +617,12 @@ export const TrapsWorkspace: React.FC = () => {
     });
     if (!ok) return;
     try {
+      const applyRemoval = beginTrapRemoval();
       await api.clearReceivedTraps();
-      setRecentTraps([]);
+      applyRemoval();
+      if (!mounted.current) return;
+      pageRequest.current++;
+      setLoadingTraps(false);
       setPagedTraps([]);
       setTrapTotal(0);
       setTrapOffset(0);
@@ -607,45 +634,28 @@ export const TrapsWorkspace: React.FC = () => {
   };
 
   const handleDownloadAllJson = async () => {
-    const EXPORT_PAGE_SIZE = 200;
-    const MAX_EXPORT_ROWS = 10000;
+    if (exportRequest.current) return;
+    const controller = new AbortController();
+    exportRequest.current = controller;
+    setExporting(true);
     try {
-      const allRows: ReceivedTrapEvent[] = [];
-      const seenIds = new Set<number | string>();
-      let offset = 0;
-      let expectedTotal: number | null = trapTotal;
-      while (allRows.length < MAX_EXPORT_ROWS) {
-        const res = await api.listReceivedTraps(EXPORT_PAGE_SIZE, offset);
-        const page = res.data || res.traps || [];
-        for (const row of page) {
-          if (row.id != null) {
-            if (seenIds.has(row.id)) continue;
-            seenIds.add(row.id);
-          }
-          allRows.push(row);
-          if (allRows.length >= MAX_EXPORT_ROWS) break;
-        }
-        if (typeof res.total === 'number' && Number.isFinite(res.total)) {
-          expectedTotal = res.total;
-        }
-        if (page.length < EXPORT_PAGE_SIZE) break;
-        offset += page.length;
-        if (expectedTotal != null && offset >= expectedTotal) break;
-      }
-      const rows = allRows.slice(0, MAX_EXPORT_ROWS);
-      downloadTextFile(
-        `received-traps-${Date.now()}.json`,
-        JSON.stringify(rows, null, 2),
-        'application/json'
-      );
-      notify(`Exported ${rows.length} received trap(s) to JSON.`, 'success');
+      const { blob } = await api.exportReceivedTraps(controller.signal);
+      if (controller.signal.aborted) return;
+      downloadBlob("received-traps-" + Date.now() + ".json", blob);
+      notify('Exported the received-trap snapshot to JSON.', 'success');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to export traps JSON', 'error');
+      if (!controller.signal.aborted) notify(err instanceof Error ? err.message : 'Failed to export traps JSON', 'error');
+    } finally {
+      exportRequest.current = null;
+      if (mounted.current) setExporting(false);
     }
   };
 
   const handleDecodeBer = async (e: React.FormEvent) => {
     e.preventDefault();
+    const request = ++decodeRequest.current;
+    setDecodeCommunityRevealed(false);
+    setDecodeResult(null);
     if (!decodePayload.trim()) return;
     setDecoding(true);
     try {
@@ -661,13 +671,13 @@ export const TrapsWorkspace: React.FC = () => {
         source_host: decodeSourceHost.trim() || null,
         source_port: portNum,
       });
-      setDecodeCommunityRevealed(false);
+      if (request !== decodeRequest.current) return;
       setDecodeResult(res);
       notify('BER payload decoded.', 'success');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'BER decode failed', 'error');
+      if (request === decodeRequest.current) notify(err instanceof Error ? err.message : 'BER decode failed', 'error');
     } finally {
-      setDecoding(false);
+      if (request === decodeRequest.current) setDecoding(false);
     }
   };
 
@@ -1362,18 +1372,18 @@ export const TrapsWorkspace: React.FC = () => {
 
               <button
                 type="button"
-                disabled={(trapTotal ?? activeTrapsSource.length) === 0}
+                disabled={exporting || (bufferedTrapCount === 0 && (trapTotal ?? activeTrapsSource.length) === 0)}
                 onClick={() => void handleDownloadAllJson()}
                 title="Download all received traps as JSON"
                 className="h-8 px-2.5 rounded-md border border-[var(--tui-border-control)] bg-[var(--tui-bg-surface)] hover:bg-[var(--tui-bg-hover)] text-xs font-medium text-[var(--tui-ink-secondary)] inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>JSON</span>
+                <span>{exporting ? 'Exporting…' : 'JSON'}</span>
               </button>
 
               <button
                 type="button"
-                disabled={activeTrapsSource.length === 0 && (trapTotal ?? 0) === 0}
+                disabled={activeTrapsSource.length === 0 && bufferedTrapCount === 0 && (trapTotal ?? 0) === 0}
                 onClick={() => void handleClearAllTraps()}
                 aria-label="Clear all traps"
                 title="Clear all traps"
@@ -1769,6 +1779,9 @@ export const TrapsWorkspace: React.FC = () => {
       <SlideDrawer
         open={decodeOpen}
         onClose={() => {
+          decodeRequest.current++;
+          setDecodeResult(null);
+          setDecoding(false);
           setDecodeOpen(false);
           setDecodeCommunityRevealed(false);
         }}

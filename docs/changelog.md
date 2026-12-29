@@ -14,7 +14,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [Unreleased] (2.5.3 development)
+
+### Migration
+- WebSocket clients must no longer put session tokens in the URL. Connect to
+  `/api/ws` using an `Authorization: Bearer` header (native clients), or offer
+  `['trishul-auth', token]` as browser WebSocket protocols. The server selects
+  only the public marker for this browser flow; a rejected session closes with
+  code 4001. Do not log authentication headers or the protocol offer.
+- Received-trap JSON downloads use `GET /api/traps/export` (authenticated).
+  Each file reflects one ordered database read, including retained history above
+  10,000 rows; later inserts and deletes cannot shift the download's pages.
+- The historical 1.4.1/2.0.0 comparison marks unsupported realtime metrics
+  explicitly, continues REST and compile measurements, and writes its reports
+  before exiting 2 (incomplete). Exit 1 means a live run failed; 0 is complete.
 
 Reliability, security hardening, and backend performance fixes covering issues #78–#85 and #87.
 
@@ -26,7 +39,7 @@ Reliability, security hardening, and backend performance fixes covering issues #
 
 ### Security
 - **SSRF Hardening (#81)**: Unwrapped IPv4-mapped IPv6 addresses in `_is_disallowed_ip()`, added `validate_remote_url()`, and enforced fail-closed DNS resolution (`fail_closed_on_dns_error=True`) before `HttpReader` fetches in `backend/app/services/bundles.py`.
-- **CSV, HTML & WS Token Hardening (#83)**: Neutralized formula-leading CSV cells (`=`, `+`, `-`, `@`, `\t`, `\r`) in both `backend/app/services/mibs_service.py` and `frontend/src/lib/workbench.ts`; escaped `APP_VERSION` with `html.escape()` in the placeholder HTML in `backend/app/main.py`; preferred `Authorization: Bearer` and `Sec-WebSocket-Protocol` headers over query-string tokens in `backend/app/api/routes/ws.py` (preserving query fallback for compatibility).
+- **CSV, HTML & WS Token Hardening (#83)**: Neutralized formula-leading CSV cells (`=`, `+`, `-`, `@`, `\t`, `\r`) in both `backend/app/services/mibs_service.py` and `frontend/src/lib/workbench.ts`; escaped `APP_VERSION` with `html.escape()` in the placeholder HTML in `backend/app/main.py`; preferred `Authorization: Bearer` and `Sec-WebSocket-Protocol` headers over query-string tokens in `backend/app/api/routes/ws.py` (URL credentials are no longer supported; see Migration above).
 
 ### Performance
 - **Non-Blocking Event Loop I/O (#84)**: Offloaded trap event persistence (`backend/app/services/runtime.py`), trap delete/clear routes (`backend/app/api/routes/traps.py`), and simulator `os.fsync` disk writes (`backend/app/services/simulator_service.py`) via `asyncio.to_thread`.

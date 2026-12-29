@@ -78,9 +78,8 @@ interface WorkbenchContextValue {
   refreshLiveState: () => Promise<void>;
   mergeMibSummary: (partial: Partial<MibSummary>) => void;
   clearLocalSimulatorLogs: () => void;
-  setRecentTraps: (
-    next: ReceivedTrapEvent[] | ((prev: ReceivedTrapEvent[]) => ReceivedTrapEvent[])
-  ) => void;
+  beginTrapSnapshot: () => (rows: ReceivedTrapEvent[]) => void;
+  beginTrapRemoval: (id?: number) => () => void;
   toggleSimulator: (override?: { port?: number; community?: string }) => Promise<SimulatorActionResponse>;
   toggleTrapReceiver: (override?: {
     port?: number;
@@ -123,7 +122,19 @@ const WS_RECONNECT_BASE_MS = 1000;
 const WS_RECONNECT_MAX_MS = 30000;
 const REST_OFFLINE_POLL_MS = 5000;
 const MAX_RECENT_TRAPS = 250;
-const MAX_BUFFERED_TRAPS = MAX_RECENT_TRAPS;
+// Match history's recorded_at DESC, id DESC order, including out-of-order frames.
+function newestTraps(rows: ReceivedTrapEvent[]): ReceivedTrapEvent[] {
+  const seen = new Set<number>();
+  return rows.filter((row) => {
+    if (row.id == null) return true;
+    if (seen.has(row.id)) return false;
+    seen.add(row.id);
+    return true;
+  }).sort((a, b) =>
+    (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0) ||
+    (b.id ?? 0) - (a.id ?? 0)
+  ).slice(0, MAX_RECENT_TRAPS);
+}
 
 function workspaceFromLocation(): WorkspaceId {
   const path = window.location.pathname.replace(/^\/(?:next\/?)?/, '').replace(/\/+$/, '');
@@ -171,32 +182,33 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const [mibSummary, setMibSummary] = useState<MibSummary | null>(null);
   const [mibRefreshVersion, setMibRefreshVersion] = useState(0);
-  const [trapsPaused, setTrapsPaused] = useState(false);
+  const [trapsPaused, setPaused] = useState(false);
   const [bufferedTrapCount, setBufferedTrapCount] = useState(0);
-  const bufferedTrapsRef = useRef<ReceivedTrapEvent[]>([]);
-  const trapsPausedRef = useRef(trapsPaused);
-  useEffect(() => {
-    const wasPaused = trapsPausedRef.current;
-    trapsPausedRef.current = trapsPaused;
-    if (wasPaused && !trapsPaused && bufferedTrapsRef.current.length > 0) {
-      const pending = bufferedTrapsRef.current;
-      bufferedTrapsRef.current = [];
-      setBufferedTrapCount(0);
-      telemetryStore.setRecentTraps((prev) => {
-        const seenIds = new Set<number | string>();
-        const merged: ReceivedTrapEvent[] = [];
-        for (const item of [...pending, ...prev]) {
-          if (item.id != null) {
-            if (seenIds.has(item.id)) continue;
-            seenIds.add(item.id);
-          }
-          merged.push(item);
-          if (merged.length >= MAX_RECENT_TRAPS) break;
-        }
-        return merged;
-      });
+  const sessionGeneration = useRef(0);
+  const stagedTraps = useRef<ReceivedTrapEvent[] | null>(null);
+  const arrivals = useRef<{ seq: number; row: ReceivedTrapEvent }[]>([]);
+  const trapsPausedRef = useRef(false);
+
+  const presentTraps = useCallback((rows: ReceivedTrapEvent[]) => {
+    if (trapsPausedRef.current) {
+      stagedTraps.current = rows;
+      const visible = new Set(telemetryStore.getSnapshot().recentTraps.map((t) => t.id ?? t));
+      setBufferedTrapCount(rows.filter((row) => !visible.has(row.id ?? row)).length);
+    } else {
+      telemetryStore.setRecentTraps(rows);
     }
-  }, [trapsPaused]);
+  }, []);
+
+  const setTrapsPaused = useCallback((next: React.SetStateAction<boolean>) => {
+    const paused = typeof next === 'function' ? next(trapsPausedRef.current) : next;
+    trapsPausedRef.current = paused;
+    setPaused(paused);
+    if (!paused && stagedTraps.current !== null) {
+      telemetryStore.setRecentTraps(stagedTraps.current);
+      stagedTraps.current = null;
+      setBufferedTrapCount(0);
+    }
+  }, []);
 
   // Monotonic sequence counters prevent stale REST polls from clobbering newer WS events
   const liveSeqRef = useRef(0);
@@ -217,6 +229,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const pendingConfirmRef = useRef<ConfirmState | null>(null);
 
   const clearTelemetryState = useCallback(() => {
+    sessionGeneration.current++;
     const seq = ++liveSeqRef.current;
     domainSeqRef.current.simulator = seq;
     domainSeqRef.current.trap = seq;
@@ -224,7 +237,10 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     domainSeqRef.current.mibs = seq;
     domainSeqRef.current.logs = seq;
     domainSeqRef.current.traps = seq;
-    bufferedTrapsRef.current = [];
+    arrivals.current = [];
+    stagedTraps.current = null;
+    trapsPausedRef.current = false;
+    setPaused(false);
     setBufferedTrapCount(0);
     setMibSummary(null);
     telemetryStore.clearTelemetry();
@@ -454,8 +470,34 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }));
   }, []);
 
+  // A completed first page is authoritative, except for socket arrivals since
+  // that request began. A later clear/delete, session reset, or newer completed
+  // page supersedes it. Both reconnect polling and the Traps table use this path.
+  const beginTrapSnapshot = useCallback(() => {
+    const seq = ++liveSeqRef.current;
+    return (rows: ReceivedTrapEvent[]) => {
+      if (seq <= domainSeqRef.current.traps) return;
+      domainSeqRef.current.traps = seq;
+      arrivals.current = arrivals.current.filter((event) => event.seq > seq);
+      presentTraps(newestTraps([...arrivals.current.map((event) => event.row), ...rows]));
+    };
+  }, [presentTraps]);
+
+  const beginTrapRemoval = useCallback((id?: number) => {
+    const generation = sessionGeneration.current;
+    return () => {
+      if (generation !== sessionGeneration.current) return;
+      domainSeqRef.current.traps = ++liveSeqRef.current;
+      arrivals.current = [];
+      const remaining = (rows: ReceivedTrapEvent[]) => id === undefined ? [] : rows.filter((row) => row.id !== id);
+      telemetryStore.setRecentTraps(remaining);
+      if (stagedTraps.current !== null) presentTraps(remaining(stagedTraps.current));
+    };
+  }, [presentTraps]);
+
   const refreshLiveState = useCallback(async () => {
     const seq = ++liveSeqRef.current;
+    const applyTraps = beginTrapSnapshot();
     const [simRes, trpRes, stRes, bundleRes, logsRes, trapsRes] = await Promise.allSettled([
       api.getSimulatorStatus(),
       api.getTrapStatus(),
@@ -493,11 +535,10 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const rawLogs = logsRes.value.items || logsRes.value.logs || [];
       telemetryStore.setSimulatorLogs(rawLogs.map((entry) => normalizeSimulatorLog(entry)));
     }
-    if (trapsRes.status === 'fulfilled' && seq > domainSeqRef.current.traps) {
-      domainSeqRef.current.traps = seq;
-      telemetryStore.setRecentTraps(trapsRes.value.data || trapsRes.value.traps || []);
+    if (trapsRes.status === 'fulfilled') {
+      applyTraps(trapsRes.value.data || trapsRes.value.traps || []);
     }
-  }, [mergeMibSummary]);
+  }, [beginTrapSnapshot, mergeMibSummary]);
 
   // Managed WebSocket connection with 5s pong watchdog, jittered exponential backoff,
   // online listener, reconnect resync, and offline REST fallback polling
@@ -645,21 +686,12 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             );
           } else if (type === 'trap' && msg.trap) {
             const incoming = msg.trap as ReceivedTrapEvent;
-            domainSeqRef.current.traps = ++liveSeqRef.current;
-            if (trapsPausedRef.current) {
-              const prevBuf = bufferedTrapsRef.current;
-              if (incoming.id != null && prevBuf.some((t) => t.id === incoming.id)) {
-                return;
-              }
-              const nextBuf = [incoming, ...prevBuf].slice(0, MAX_BUFFERED_TRAPS);
-              bufferedTrapsRef.current = nextBuf;
-              setBufferedTrapCount(nextBuf.length);
-            } else {
-              telemetryStore.setRecentTraps((prev) => {
-                if (incoming.id != null && prev.some((t) => t.id === incoming.id)) return prev;
-                return [incoming, ...prev].slice(0, MAX_RECENT_TRAPS);
-              });
-            }
+            arrivals.current = [{ seq: ++liveSeqRef.current, row: incoming },
+              ...arrivals.current.filter((e) => incoming.id == null || incoming.id !== e.row.id),
+            ].slice(0, MAX_RECENT_TRAPS);
+            presentTraps(newestTraps([
+              incoming, ...(stagedTraps.current ?? telemetryStore.getSnapshot().recentTraps),
+            ]));
           } else if (type === 'reauth_required') {
             clearStoredSession();
             setAuthenticated(false);
@@ -731,7 +763,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       }
     };
-  }, [authenticated, clearTelemetryState, mergeMibSummary, notify, refreshLiveState]);
+  }, [authenticated, clearTelemetryState, mergeMibSummary, notify, presentTraps, refreshLiveState]);
 
   const toggleSimulator = useCallback(
     (override?: { port?: number; community?: string }) =>
@@ -787,14 +819,6 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     telemetryStore.setSimulatorLogs([]);
   }, []);
 
-  const setRecentTraps = useCallback(
-    (next: ReceivedTrapEvent[] | ((prev: ReceivedTrapEvent[]) => ReceivedTrapEvent[])) => {
-      domainSeqRef.current.traps = ++liveSeqRef.current;
-      telemetryStore.setRecentTraps(next);
-    },
-    []
-  );
-
   const value = useMemo<WorkbenchContextValue>(
     () => ({
       meta,
@@ -820,7 +844,8 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       refreshLiveState,
       mergeMibSummary,
       clearLocalSimulatorLogs,
-      setRecentTraps,
+      beginTrapSnapshot,
+      beginTrapRemoval,
       toggleSimulator,
       toggleTrapReceiver,
       toasts,
@@ -848,11 +873,13 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       mibSummary,
       mibRefreshVersion,
       trapsPaused,
+      setTrapsPaused,
       bufferedTrapCount,
       refreshLiveState,
       mergeMibSummary,
       clearLocalSimulatorLogs,
-      setRecentTraps,
+      beginTrapSnapshot,
+      beginTrapRemoval,
       toggleSimulator,
       toggleTrapReceiver,
       toasts,

@@ -5,6 +5,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from starlette.responses import StreamingResponse
 
 from app.core.deps import UserPrincipal, get_current_user
 from app.services import traps_service
@@ -219,6 +220,19 @@ def list_traps(
         limit=limit,
         offset=offset,
     )
+
+
+@router.get("/traps/export")
+def export_traps(user: UserPrincipal = Depends(get_current_user)) -> StreamingResponse:
+    from app.core.config import get_settings
+
+    stream = traps_service.export_received_json(
+        state=get_state_store(), history_service=EventHistoryService(get_settings()),
+    )
+    return StreamingResponse(stream, media_type="application/json", headers={
+        "Content-Disposition": 'attachment; filename="received-traps.json"',
+        "Cache-Control": "no-store",
+    })
 
 
 @router.delete("/traps")

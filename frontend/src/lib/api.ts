@@ -251,10 +251,12 @@ async function requestJson<T>(
   return (await res.json()) as T;
 }
 
-async function requestBlob(url: string, body: unknown): Promise<{ blob: Blob; filename: string }> {
+async function requestBlob(url: string, body?: unknown, signal?: AbortSignal): Promise<{ blob: Blob; filename: string }> {
   const res = await fetch(url, {
-    method: 'POST',
-    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+    method: body === undefined ? 'GET' : 'POST',
+    signal,
+    cache: 'no-store',
+    headers: buildAuthHeaders(body === undefined ? {} : { 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),
   });
   if (res.status === 401) {
@@ -346,6 +348,7 @@ export const api = {
       snmpUrl(`/traps?limit=${limit}&offset=${offset}`),
       { signal }
     ),
+  exportReceivedTraps: (signal?: AbortSignal) => requestBlob(snmpUrl('/traps/export'), undefined, signal),
   clearReceivedTraps: () => requestJson<{ status: string }>(snmpUrl('/traps'), { method: 'DELETE' }),
   deleteReceivedTrap: (eventId: number) =>
     requestJson<{ status: string }>(snmpUrl(`/traps/${eventId}`), { method: 'DELETE' }),

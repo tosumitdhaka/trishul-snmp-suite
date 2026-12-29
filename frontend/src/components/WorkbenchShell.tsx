@@ -119,6 +119,10 @@ export const WorkbenchShell: React.FC<{ children: React.ReactNode }> = ({ childr
     <div className="h-screen w-full flex overflow-hidden bg-[var(--tui-bg-canvas)] text-[var(--tui-ink-primary)]">
       <a
         href="#main-content"
+        onClick={(event) => {
+          event.preventDefault();
+          document.getElementById('main-content')?.focus();
+        }}
         className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded-md focus:bg-[var(--tui-bg-surface)] focus:text-[var(--tui-ink-primary)] focus:border focus:border-[var(--tui-brand-strong)] focus:shadow-lg focus:text-sm focus:font-semibold"
       >
         Skip to main content

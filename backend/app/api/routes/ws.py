@@ -60,13 +60,13 @@ def _extract_ws_token(websocket: WebSocket) -> tuple[str | None, str | None]:
     protocol_header = str(headers.get("sec-websocket-protocol") or "").strip()
     if protocol_header:
         parts = [p.strip() for p in protocol_header.split(",") if p.strip()]
+        if len(parts) >= 2 and parts[0].lower() == "trishul-auth" and parts[1]:
+            return parts[1], parts[0]
         for part in parts:
             if part.lower().startswith("bearer."):
                 candidate = part[7:].strip()
                 if candidate:
                     return candidate, part
-        if len(parts) >= 2 and parts[0].lower() == "trishul-auth" and parts[1]:
-            return parts[1], parts[0]
 
     return None, None
 
@@ -86,7 +86,12 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     )
     if not valid:
         if hasattr(websocket, "accept"):
-            await websocket.accept()
+            # Browsers reject the upgrade when their offered protocols receive no
+            # selection. Echo only the public marker, never a rejected credential.
+            if accepted_subprotocol and accepted_subprotocol.lower() == "trishul-auth":
+                await websocket.accept(subprotocol=accepted_subprotocol)
+            else:
+                await websocket.accept()
         await websocket.close(code=4001, reason=reason or "Unauthorized")
         return
 

@@ -1,6 +1,8 @@
 """Trap listener, send, and history service."""
 from __future__ import annotations
 
+import json
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from typing import Any
 
@@ -427,6 +429,20 @@ def list_events(
         "limit": limit,
         "offset": offset,
     }
+
+
+def export_received_json(*, state: StateStore, history_service) -> Iterator[str]:
+    from app.services.bundle_state import get_bundle
+
+    resolve_mibs = bool(state.snapshot()[_TRAP_RESOLVE_MIBS_KEY])
+    bundle = get_bundle()
+    separator = ""
+    yield "["
+    for batch in history_service.received_snapshot():
+        rows = (_format_trap_event(item, resolve_mibs=resolve_mibs, bundle=bundle) for item in batch)
+        yield separator + ",\n".join(json.dumps(row, ensure_ascii=False) for row in rows)
+        separator = ",\n"
+    yield "]"
 
 
 def get_trap_event_snapshot(item: dict[str, Any], *, state: StateStore, history_service) -> dict[str, Any]:

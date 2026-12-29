@@ -90,6 +90,7 @@ Optional fields:
 
 ## Traps
 
+- `GET /api/traps/export` — download all retained received traps as a JSON array from one ordered read (same masked fields as the list endpoint).
 - `GET /api/traps/status`
 - `POST /api/traps/start` — `{"port": 1162, "community": "public", "resolve_mibs": true}`
 - `POST /api/traps/stop`

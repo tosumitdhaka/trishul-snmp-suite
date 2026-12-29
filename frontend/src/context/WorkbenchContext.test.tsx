@@ -1,9 +1,10 @@
 import React from 'react';
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkbenchProvider, useWorkbench } from './WorkbenchContext';
 import { telemetryStore } from './telemetryStore';
-import { configureApiBases, resetApiBases, setStoredSession } from '../lib/api';
+import { WorkbenchShell } from '../components/WorkbenchShell';
+import { api, configureApiBases, resetApiBases, setStoredSession } from '../lib/api';
 
 describe('WorkbenchContext confirm() & telemetry isolation', () => {
   beforeEach(() => {
@@ -27,6 +28,66 @@ describe('WorkbenchContext confirm() & telemetry isolation', () => {
     cleanup();
     resetApiBases();
     vi.restoreAllMocks();
+  });
+
+  it('focuses main without replacing a legacy workspace hash', async () => {
+    window.history.replaceState(null, '', '/#traps');
+    try {
+      render(<WorkbenchProvider><WorkbenchShell>Received traps</WorkbenchShell></WorkbenchProvider>);
+      fireEvent.click(screen.getByRole('link', { name: 'Skip to main content' }));
+      await act(async () => {});
+      expect(document.activeElement).toBe(screen.getByRole('main'));
+      expect(window.location.hash).toBe('#traps');
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
+  it('reconciles REST with paused live arrivals and invalidates stale snapshots after clear or logout', async () => {
+    setStoredSession('fixture-only', 'admin');
+    vi.spyOn(api, 'checkAuth').mockResolvedValue({ status: 'authenticated', user: 'admin' });
+    vi.spyOn(api, 'listReceivedTraps').mockResolvedValue({ data: [], total: 0 });
+    class Socket {
+      static instance: Socket;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onclose: ((ev: { code: number }) => void) | null = null;
+      close = vi.fn();
+      constructor() { Socket.instance = this; }
+    }
+    vi.stubGlobal('WebSocket', Socket);
+    let ctx!: ReturnType<typeof useWorkbench>;
+    const Harness = () => { ctx = useWorkbench(); return null; };
+    const row = (id: number) => ({ id, timestamp: '2026-12-01T00:00:00Z', varbinds: [] });
+    const receive = (id: number) => Socket.instance.onmessage?.({ data: JSON.stringify({ type: 'trap', trap: row(id) }) });
+    const ids = () => telemetryStore.getSnapshot().recentTraps.map(t => t.id);
+    try {
+      render(<WorkbenchProvider><Harness /></WorkbenchProvider>);
+      await waitFor(() => expect(Socket.instance).toBeDefined());
+      act(() => ctx.beginTrapSnapshot()([row(2)]));
+      act(() => ctx.setTrapsPaused(true));
+      const snap = ctx.beginTrapSnapshot();
+      act(() => { receive(5); receive(4); receive(5); snap([row(4), row(3), row(2)]); });
+      expect(ids()).toEqual([2]);
+      expect(ctx.bufferedTrapCount).toBe(3);
+      act(() => ctx.setTrapsPaused(false));
+      expect(ids()).toEqual([5, 4, 3, 2]);
+      act(() => ctx.setTrapsPaused(true));
+      const stale = ctx.beginTrapSnapshot();
+      act(() => { receive(6); ctx.beginTrapRemoval()(); stale([row(2)]); });
+      expect(ctx.bufferedTrapCount).toBe(0);
+      act(() => ctx.setTrapsPaused(false));
+      expect(ids()).toEqual([]);
+      act(() => ctx.setTrapsPaused(true));
+      act(() => receive(7));
+      const previousSession = ctx.beginTrapSnapshot();
+      const previousRemoval = ctx.beginTrapRemoval();
+      act(() => Socket.instance.onclose?.({ code: 4001 }));
+      expect(ctx.authenticated).toBe(false);
+      expect(ctx.trapsPaused).toBe(false);
+      expect(ctx.bufferedTrapCount).toBe(0);
+      act(() => { ctx.beginTrapSnapshot()([row(8)]); previousSession([row(7)]); previousRemoval(); });
+      expect(ids()).toEqual([8]);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it('resolves an existing pending confirm() with false when a second confirm() overwrites it', async () => {

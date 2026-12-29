@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from typing import Any
 
@@ -238,6 +239,18 @@ class EventHistoryService:
                 "limit": limit,
                 "offset": offset,
             }
+
+    def received_snapshot(self) -> Iterator[list[dict[str, Any]]]:
+        """Batch one ordered SELECT, not multiple reads at moving offsets."""
+        stmt = (
+            select(NotificationEvent)
+            .where(NotificationEvent.direction == "received")
+            .order_by(NotificationEvent.recorded_at.desc(), NotificationEvent.id.desc())
+            .execution_options(yield_per=200)
+        )
+        with self.session_factory() as session:
+            for batch in session.scalars(stmt).partitions():
+                yield [self._event_summary(row) for row in batch]
 
     def clear_events(self) -> dict[str, Any]:
         with self.session_factory() as session:
