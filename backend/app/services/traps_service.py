@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any
 
@@ -438,10 +439,11 @@ def export_received_json(*, state: StateStore, history_service) -> Iterator[str]
     bundle = get_bundle()
     separator = ""
     yield "["
-    for batch in history_service.received_snapshot():
-        rows = (_format_trap_event(item, resolve_mibs=resolve_mibs, bundle=bundle) for item in batch)
-        yield separator + ",\n".join(json.dumps(row, ensure_ascii=False) for row in rows)
-        separator = ",\n"
+    with closing(history_service.received_snapshot()) as batches:
+        for batch in batches:
+            rows = (_format_trap_event(item, resolve_mibs=resolve_mibs, bundle=bundle) for item in batch)
+            yield separator + ",\n".join(json.dumps(row, ensure_ascii=False) for row in rows)
+            separator = ",\n"
     yield "]"
 
 

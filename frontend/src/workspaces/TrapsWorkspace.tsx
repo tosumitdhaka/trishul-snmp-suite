@@ -594,10 +594,10 @@ export const TrapsWorkspace: React.FC = () => {
       return;
     }
     try {
-      const applyRemoval = beginTrapRemoval(id);
+      const removal = beginTrapRemoval(id);
       await api.deleteReceivedTrap(id);
-      applyRemoval();
-      if (!mounted.current) return;
+      await removal.commit();
+      if (!mounted.current || !removal.isCurrent()) return;
       pageRequest.current++;
       setLoadingTraps(false);
       setPagedTraps((prev) => prev.filter((t) => t.id !== id));
@@ -610,17 +610,17 @@ export const TrapsWorkspace: React.FC = () => {
   };
 
   const handleClearAllTraps = async () => {
+    const removal = beginTrapRemoval();
     const ok = await confirm({
       title: 'Clear all received traps?',
       message: 'This deletes all stored trap events from the receiver log.',
       confirmLabel: 'Clear Traps',
     });
-    if (!ok) return;
+    if (!ok || !mounted.current || !removal.isCurrent()) return;
     try {
-      const applyRemoval = beginTrapRemoval();
       await api.clearReceivedTraps();
-      applyRemoval();
-      if (!mounted.current) return;
+      const reconciliation = removal.commit();
+      if (!mounted.current || !removal.isCurrent()) return;
       pageRequest.current++;
       setLoadingTraps(false);
       setPagedTraps([]);
@@ -628,6 +628,11 @@ export const TrapsWorkspace: React.FC = () => {
       setTrapOffset(0);
       setInspectedTrap(null);
       notify('Received traps cleared.', 'info');
+      const revision = pageRequest.current;
+      const total = await reconciliation;
+      if (mounted.current && removal.isCurrent() && pageRequest.current === revision && typeof total === 'number') {
+        setTrapTotal(total);
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Clear failed', 'error');
     }

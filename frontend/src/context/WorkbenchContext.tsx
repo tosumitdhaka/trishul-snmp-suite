@@ -78,8 +78,11 @@ interface WorkbenchContextValue {
   refreshLiveState: () => Promise<void>;
   mergeMibSummary: (partial: Partial<MibSummary>) => void;
   clearLocalSimulatorLogs: () => void;
-  beginTrapSnapshot: () => (rows: ReceivedTrapEvent[]) => void;
-  beginTrapRemoval: (id?: number) => () => void;
+  beginTrapSnapshot: () => (rows: ReceivedTrapEvent[]) => boolean;
+  beginTrapRemoval: (id?: number) => {
+    isCurrent: () => boolean;
+    commit: () => Promise<number | null>;
+  };
   toggleSimulator: (override?: { port?: number; community?: string }) => Promise<SimulatorActionResponse>;
   toggleTrapReceiver: (override?: {
     port?: number;
@@ -123,6 +126,11 @@ const WS_RECONNECT_MAX_MS = 30000;
 const REST_OFFLINE_POLL_MS = 5000;
 const MAX_RECENT_TRAPS = 250;
 // Match history's recorded_at DESC, id DESC order, including out-of-order frames.
+function trapOrder(a: ReceivedTrapEvent, b: ReceivedTrapEvent): number {
+  return (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0) ||
+    (b.id ?? 0) - (a.id ?? 0);
+}
+
 function newestTraps(rows: ReceivedTrapEvent[]): ReceivedTrapEvent[] {
   const seen = new Set<number>();
   return rows.filter((row) => {
@@ -130,10 +138,7 @@ function newestTraps(rows: ReceivedTrapEvent[]): ReceivedTrapEvent[] {
     if (seen.has(row.id)) return false;
     seen.add(row.id);
     return true;
-  }).sort((a, b) =>
-    (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0) ||
-    (b.id ?? 0) - (a.id ?? 0)
-  ).slice(0, MAX_RECENT_TRAPS);
+  }).sort(trapOrder).slice(0, MAX_RECENT_TRAPS);
 }
 
 function workspaceFromLocation(): WorkspaceId {
@@ -230,6 +235,9 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const clearTelemetryState = useCallback(() => {
     sessionGeneration.current++;
+    pendingConfirmRef.current?.resolve(false);
+    pendingConfirmRef.current = null;
+    setConfirmState(null);
     const seq = ++liveSeqRef.current;
     domainSeqRef.current.simulator = seq;
     domainSeqRef.current.trap = seq;
@@ -476,24 +484,42 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const beginTrapSnapshot = useCallback(() => {
     const seq = ++liveSeqRef.current;
     return (rows: ReceivedTrapEvent[]) => {
-      if (seq <= domainSeqRef.current.traps) return;
+      if (seq <= domainSeqRef.current.traps) return false;
       domainSeqRef.current.traps = seq;
       arrivals.current = arrivals.current.filter((event) => event.seq > seq);
       presentTraps(newestTraps([...arrivals.current.map((event) => event.row), ...rows]));
+      return true;
     };
   }, [presentTraps]);
 
   const beginTrapRemoval = useCallback((id?: number) => {
     const generation = sessionGeneration.current;
-    return () => {
-      if (generation !== sessionGeneration.current) return;
+    const isCurrent = () => generation === sessionGeneration.current;
+    const commit = async () => {
+      if (!isCurrent()) return null;
       domainSeqRef.current.traps = ++liveSeqRef.current;
       arrivals.current = [];
       const remaining = (rows: ReceivedTrapEvent[]) => id === undefined ? [] : rows.filter((row) => row.id !== id);
       telemetryStore.setRecentTraps(remaining);
       if (stagedTraps.current !== null) presentTraps(remaining(stagedTraps.current));
+      if (id !== undefined) return null;
+
+      // The server may commit DELETE, persist a new trap, and broadcast it
+      // before the DELETE acknowledgement reaches this tab. A post-ack read
+      // distinguishes it from deleted rows, even if SQLite reused an ID.
+      const apply = beginTrapSnapshot();
+      try {
+        const page = await api.listReceivedTraps(100, 0);
+        return apply(page.data || page.traps || []) ? page.total : null;
+      } catch {
+        if (generation === sessionGeneration.current) {
+          notify('History was cleared, but could not be refreshed. Use Refresh to check for new arrivals.', 'warning');
+        }
+        return null;
+      }
     };
-  }, [presentTraps]);
+    return { isCurrent, commit };
+  }, [beginTrapSnapshot, notify, presentTraps]);
 
   const refreshLiveState = useCallback(async () => {
     const seq = ++liveSeqRef.current;
@@ -688,7 +714,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             const incoming = msg.trap as ReceivedTrapEvent;
             arrivals.current = [{ seq: ++liveSeqRef.current, row: incoming },
               ...arrivals.current.filter((e) => incoming.id == null || incoming.id !== e.row.id),
-            ].slice(0, MAX_RECENT_TRAPS);
+            ].sort((a, b) => trapOrder(a.row, b.row)).slice(0, MAX_RECENT_TRAPS);
             presentTraps(newestTraps([
               incoming, ...(stagedTraps.current ?? telemetryStore.getSnapshot().recentTraps),
             ]));

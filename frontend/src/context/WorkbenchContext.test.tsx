@@ -63,7 +63,7 @@ describe('WorkbenchContext confirm() & telemetry isolation', () => {
     try {
       render(<WorkbenchProvider><Harness /></WorkbenchProvider>);
       await waitFor(() => expect(Socket.instance).toBeDefined());
-      act(() => ctx.beginTrapSnapshot()([row(2)]));
+      act(() => { ctx.beginTrapSnapshot()([row(2)]); });
       act(() => ctx.setTrapsPaused(true));
       const snap = ctx.beginTrapSnapshot();
       act(() => { receive(5); receive(4); receive(5); snap([row(4), row(3), row(2)]); });
@@ -71,9 +71,46 @@ describe('WorkbenchContext confirm() & telemetry isolation', () => {
       expect(ctx.bufferedTrapCount).toBe(3);
       act(() => ctx.setTrapsPaused(false));
       expect(ids()).toEqual([5, 4, 3, 2]);
+
+      // Commit/send ordering is not response ordering. The fresh read must
+      // recover ID 2 reused by SQLite after the delete, not the deleted ID 2.
+      for (const paused of [true, false]) {
+        act(() => ctx.setTrapsPaused(paused));
+        const begin = ctx.beginTrapRemoval();
+        const afterCommit = { ...row(2), source: 'post-commit' };
+        act(() => Socket.instance.onmessage?.({ data: JSON.stringify({ type: 'trap', trap: afterCommit }) }));
+        let resolvePage!: (res: { data: typeof afterCommit[]; total: number }) => void;
+        vi.mocked(api.listReceivedTraps).mockImplementationOnce(() =>
+          new Promise(resolve => { resolvePage = resolve; }));
+        let reconciliation!: Promise<number | null>;
+        act(() => { reconciliation = begin.commit(); });
+        act(() => receive(9)); // after the acknowledgement, during the fresh read
+        await act(async () => {
+          resolvePage({ data: [afterCommit], total: 1 });
+          await reconciliation;
+        });
+        if (paused) {
+          expect(ids()).toEqual([]);
+          expect(ctx.bufferedTrapCount).toBe(2);
+          act(() => ctx.setTrapsPaused(false));
+        }
+        expect(ids()).toEqual([9, 2]);
+        expect(telemetryStore.getSnapshot().recentTraps[1].source).toBe('post-commit');
+      }
+      const slowPage = ctx.beginTrapSnapshot();
+      act(() => {
+        // The most recent timestamp/ID arrives first. Older late messages must
+        // not evict it from the reconciliation window while REST is in flight.
+        Socket.instance.onmessage?.({ data: JSON.stringify({
+          type: 'trap', trap: { ...row(42), timestamp: '2026-12-02T00:00:00Z' },
+        }) });
+        for (let id = 500; id >= 240; id--) receive(id);
+        slowPage([row(2)]);
+      });
+      expect(ids()).toEqual([42, ...Array.from({ length: 249 }, (_, i) => 500 - i)]);
       act(() => ctx.setTrapsPaused(true));
       const stale = ctx.beginTrapSnapshot();
-      act(() => { receive(6); ctx.beginTrapRemoval()(); stale([row(2)]); });
+      act(() => { receive(6); void ctx.beginTrapRemoval().commit(); stale([row(2)]); });
       expect(ctx.bufferedTrapCount).toBe(0);
       act(() => ctx.setTrapsPaused(false));
       expect(ids()).toEqual([]);
@@ -81,11 +118,19 @@ describe('WorkbenchContext confirm() & telemetry isolation', () => {
       act(() => receive(7));
       const previousSession = ctx.beginTrapSnapshot();
       const previousRemoval = ctx.beginTrapRemoval();
+      let confirmation!: Promise<boolean>;
+      act(() => { confirmation = ctx.confirm({ title: 'Clear traps?', message: 'Delete old history?' }); });
       act(() => Socket.instance.onclose?.({ code: 4001 }));
       expect(ctx.authenticated).toBe(false);
+      await expect(confirmation).resolves.toBe(false);
+      expect(ctx.confirmState).toBeNull();
+      vi.spyOn(api, 'login').mockResolvedValue({ status: 'ok', token: 'new-fixture', username: 'second' });
+      await act(async () => { await ctx.login('second', 'fixture'); });
+      expect(ctx.authenticated).toBe(true);
+      expect(previousRemoval.isCurrent()).toBe(false);
       expect(ctx.trapsPaused).toBe(false);
       expect(ctx.bufferedTrapCount).toBe(0);
-      act(() => { ctx.beginTrapSnapshot()([row(8)]); previousSession([row(7)]); previousRemoval(); });
+      act(() => { ctx.beginTrapSnapshot()([row(8)]); previousSession([row(7)]); void previousRemoval.commit(); });
       expect(ids()).toEqual([8]);
     } finally { vi.unstubAllGlobals(); }
   });

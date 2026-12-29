@@ -1,11 +1,12 @@
 """Exercise the historical benchmark without images, packets, or credentials."""
 from pathlib import Path
 import runpy
+from types import SimpleNamespace
 
 import pytest
 
 
-@pytest.mark.parametrize("version", ["1.4.1", "2.0.0"])
+@pytest.mark.parametrize("version", ["1.4.1", "2.0.0", "modern-override"])
 def test_historical_comparison_skips_only_realtime(monkeypatch, version):
     script = Path(__file__).resolve().parents[3] / "scripts/benchmark_release_comparison.py"
     bench = runpy.run_path(str(script))
@@ -14,7 +15,15 @@ def test_historical_comparison_skips_only_realtime(monkeypatch, version):
     monkeypatch.setitem(env, "wait_for_http", lambda *a, **kw: (0, {"version": version}))
     for fn in ("docker_remove_container", "docker_remove_volume", "docker_logs", "docker_image_size_bytes", "run"):
         monkeypatch.setitem(env, fn, lambda *a, **kw: None)
-    monkeypatch.setitem(env, "measure_ws_handshake", lambda *a, **kw: pytest.fail("legacy WS attempted"))
+    if version == "modern-override":
+        class WrongMarker:
+            async def __aenter__(self):
+                return SimpleNamespace(subprotocol=None)
+            async def __aexit__(self, *args):
+                pass
+        monkeypatch.setattr(env["websockets"], "connect", lambda *a, **kw: WrongMarker())
+    else:
+        monkeypatch.setitem(env, "measure_ws_handshake", lambda *a, **kw: pytest.fail("legacy WS attempted"))
     monkeypatch.setitem(env, "measure_ws_trap_delivery", lambda *a, **kw: pytest.fail("legacy WS attempted"))
     monkeypatch.setitem(env, "time_request", lambda *a, **kw: ([1.0], [{"token": "fixture"}]))
     class Response:

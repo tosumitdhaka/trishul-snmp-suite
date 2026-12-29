@@ -11,6 +11,7 @@ const mockRefreshLiveState = vi.fn().mockResolvedValue(undefined);
 const mockSetRecentTraps = vi.fn();
 const mockBeginTrapSnapshot = () => mockSetRecentTraps;
 const mockRemoveLocalTraps = vi.fn();
+const mockSessionCurrent = vi.fn();
 const mockSetTrapsPaused = vi.fn();
 const mockClearHandoff = vi.fn();
 const mockConfirm = vi.fn().mockResolvedValue(true);
@@ -18,7 +19,7 @@ const mockConfirm = vi.fn().mockResolvedValue(true);
 vi.mock('../context/WorkbenchContext', () => ({
   useWorkbench: () => ({
     beginTrapSnapshot: mockBeginTrapSnapshot,
-    beginTrapRemoval: () => mockRemoveLocalTraps,
+    beginTrapRemoval: () => ({ isCurrent: mockSessionCurrent, commit: mockRemoveLocalTraps }),
     trapsPaused: false,
     setTrapsPaused: mockSetTrapsPaused,
     bufferedTrapCount: 0,
@@ -43,6 +44,7 @@ describe('TrapsWorkspace', () => {
     mockNotify.mockReset();
     mockRemoveLocalTraps.mockClear();
     mockConfirm.mockResolvedValue(true);
+    mockSessionCurrent.mockReturnValue(true);
     mockRefreshLiveState.mockClear();
     mockSetRecentTraps.mockReset();
 
@@ -119,6 +121,21 @@ describe('TrapsWorkspace', () => {
     fireEvent.click(button);
     await waitFor(() => expect(mockRemoveLocalTraps).toHaveBeenCalledTimes(1));
     expect(clear).toHaveBeenCalledTimes(2);
+  });
+
+  it('never sends Clear if the session changed during confirmation', async () => {
+    const clear = vi.spyOn(api, 'clearReceivedTraps').mockResolvedValue({ status: 'cleared' });
+    vi.mocked(api.listReceivedTraps).mockResolvedValue({ data: [], total: 1 });
+    let approve!: (ok: boolean) => void;
+    mockConfirm.mockReturnValueOnce(new Promise<boolean>(resolve => { approve = resolve; }));
+    render(<TrapsWorkspace />);
+    const button = screen.getByRole('button', { name: 'Clear all traps' });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(button);
+    mockSessionCurrent.mockReturnValue(false);
+    await act(async () => approve(true));
+    expect(clear).not.toHaveBeenCalled();
+    expect(mockRemoveLocalTraps).not.toHaveBeenCalled();
   });
 
   it('downloads one complete snapshot and blocks overlapping downloads', async () => {
