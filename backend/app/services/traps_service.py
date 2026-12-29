@@ -23,6 +23,10 @@ class TrapsError(RuntimeError):
     pass
 
 
+class TrapChanged(TrapsError):
+    """The selected history row is no longer the same event."""
+
+
 # List payloads never expose the community string (RCV-15): the replay route
 # applies the recorded value server-side when the override is blank, so the UI
 # only ever sees this placeholder.
@@ -472,21 +476,30 @@ def clear_events(*, history_service, runtime_service=None) -> dict[str, str]:
     return {"status": "cleared"}
 
 
-def delete_event(*, history_service, event_id: int, runtime_service=None) -> dict[str, Any]:
+def delete_event(*, history_service, event_id: int, runtime_service=None, expected_at: datetime | None = None) -> dict[str, Any]:
     """Delete a single received trap and its FTS mirror row (RCV-12).
 
     Only ``received`` events are deletable through this path; sent/decoded
     history stays untouched.
     """
+    from sqlalchemy import delete
     from app.db.search import get_search_adapter
     from app.models import NotificationEvent
 
     event_id = int(event_id)
     with history_service.session_factory() as session:
-        row = session.get(NotificationEvent, event_id)
-        if row is None or row.direction != "received":
+        stmt = delete(NotificationEvent).where(
+            NotificationEvent.id == event_id, NotificationEvent.direction == "received",
+        )
+        if expected_at is not None:
+            # Naive SQLite timestamps historically represented UTC. Check in
+            # the DELETE itself, not a SELECT followed by an unguarded write.
+            expected = expected_at.replace(tzinfo=timezone.utc) if expected_at.tzinfo is None else expected_at.astimezone(timezone.utc)
+            stmt = stmt.where(NotificationEvent.recorded_at == expected)
+        if session.execute(stmt).rowcount != 1:
+            if expected_at is not None:
+                raise TrapChanged("This trap has changed or was removed. Refresh and select it again.")
             raise TrapsError(f"Notification event {event_id} is not a received trap.")
-        session.delete(row)
         get_search_adapter(session).delete_by_event_id(session, event_id)
         session.commit()
     if runtime_service is not None:

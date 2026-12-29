@@ -1,3 +1,4 @@
+import { checkedTrapExport } from './exportJson';
 import type {
   AppMeta,
   AppSettings,
@@ -29,7 +30,7 @@ import type {
   WalkExecuteResponse,
 } from '../types/api';
 
-const TOKEN_KEY = 'trishul_token';
+export const TOKEN_KEY = 'trishul_token';
 const USER_KEY = 'trishul_user';
 const LEGACY_TOKEN_KEY = 'snmp_token';
 const LEGACY_USER_KEY = 'snmp_username';
@@ -125,8 +126,10 @@ export function setStoredSession(token: string, username: string): void {
   try {
     localStorage.setItem(TOKEN_KEY, token);
     localStorage.setItem(USER_KEY, username);
-    sessionStorage.setItem(LEGACY_TOKEN_KEY, token);
-    sessionStorage.setItem(LEGACY_USER_KEY, username);
+    // Migrate legacy-only logins. Keeping a second token here would revive
+    // the signed-out identity when a different tab removes localStorage.
+    sessionStorage.removeItem(LEGACY_TOKEN_KEY);
+    sessionStorage.removeItem(LEGACY_USER_KEY);
   } catch {
     // ignore storage quota errors
   }
@@ -164,9 +167,8 @@ export class ApiError extends Error {
   }
 }
 
-function buildAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+function buildAuthHeaders(extra?: Record<string, string>, token = getStoredToken()): Record<string, string> {
   const headers: Record<string, string> = { ...(extra || {}) };
-  const token = getStoredToken();
   if (token) {
     headers['X-Auth-Token'] = token;
     headers['Authorization'] = `Bearer ${token}`;
@@ -214,10 +216,10 @@ export async function parseErrorMessage(res: Response): Promise<string> {
 async function requestJson<T>(
   url: string,
   options: RequestInit = {},
-  opts: { auth?: boolean } = {}
+  opts: { auth?: boolean; token?: string } = {}
 ): Promise<T> {
   const useAuth = opts.auth !== false;
-  const headers: Record<string, string> = useAuth ? buildAuthHeaders() : {};
+  const headers: Record<string, string> = useAuth ? buildAuthHeaders(undefined, opts.token) : {};
   const isFormData = options.body instanceof FormData;
   if (!isFormData && options.body != null && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
@@ -235,7 +237,7 @@ async function requestJson<T>(
   });
 
   const isAuthEndpoint = /\/settings\/(login|check)(?:[?#]|$)/.test(url);
-  if (res.status === 401 && useAuth && !isAuthEndpoint) {
+  if (res.status === 401 && useAuth && !isAuthEndpoint && (headers['X-Auth-Token'] || null) === getStoredToken()) {
     unauthorizedHandler?.();
   }
 
@@ -251,23 +253,36 @@ async function requestJson<T>(
   return (await res.json()) as T;
 }
 
-async function requestBlob(url: string, body?: unknown, signal?: AbortSignal): Promise<{ blob: Blob; filename: string }> {
+async function requestBlob(url: string, body?: unknown, signal?: AbortSignal, expectedJsonArray = false): Promise<{ blob: Blob; filename: string }> {
+  const token = getStoredToken();
   const res = await fetch(url, {
     method: body === undefined ? 'GET' : 'POST',
     signal,
     cache: 'no-store',
-    headers: buildAuthHeaders(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+    headers: buildAuthHeaders(body === undefined ? {} : { 'Content-Type': 'application/json' }, token),
     body: JSON.stringify(body),
   });
-  if (res.status === 401) {
+  if (res.status === 401 && token === getStoredToken()) {
     unauthorizedHandler?.();
   }
   if (!res.ok) {
     throw new ApiError(await parseErrorMessage(res), res.status);
   }
+  if (expectedJsonArray && res.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    throw new ApiError('Expected a JSON trap export; check the API/server version and retry.', res.status);
+  }
   const disp = res.headers.get('content-disposition') || '';
   const match = disp.match(/filename="?([^"]+)"?/i);
   const filename = match ? match[1] : 'trishul-export.bin';
+  if (expectedJsonArray) {
+    try {
+      if (!res.body) throw new Error();
+      const validated = new Response(checkedTrapExport(res.body), { headers: { 'Content-Type': 'application/json' } });
+      return { blob: await validated.blob(), filename };
+    } catch {
+      throw new ApiError('Invalid JSON trap export; no file was downloaded.', res.status);
+    }
+  }
   return { blob: await res.blob(), filename };
 }
 
@@ -348,10 +363,10 @@ export const api = {
       snmpUrl(`/traps?limit=${limit}&offset=${offset}`),
       { signal }
     ),
-  exportReceivedTraps: (signal?: AbortSignal) => requestBlob(snmpUrl('/traps/export'), undefined, signal),
-  clearReceivedTraps: () => requestJson<{ status: string }>(snmpUrl('/traps'), { method: 'DELETE' }),
-  deleteReceivedTrap: (eventId: number) =>
-    requestJson<{ status: string }>(snmpUrl(`/traps/${eventId}`), { method: 'DELETE' }),
+  exportReceivedTraps: (signal?: AbortSignal) => requestBlob(snmpUrl('/traps/export'), undefined, signal, true),
+  clearReceivedTraps: (token?: string) => requestJson<{ status: string }>(snmpUrl('/traps'), { method: 'DELETE' }, { token }),
+  deleteReceivedTrap: (eventId: number, token?: string, timestamp?: string) =>
+    requestJson<{ status: string }>(snmpUrl(`/traps/${eventId}${timestamp ? '?expected_at=' + encodeURIComponent(timestamp) : ''}`), { method: 'DELETE' }, { token }),
   sendTrap: (
     payload: {
       target: string;

@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { RECENT_TRAP_LIMIT, trapInstant, trapOrder } from '../lib/trapHistory';
 import {
   COMMUNITY_MASK,
   defaultValueForVarbind,
@@ -160,6 +161,14 @@ export const TrapsWorkspace: React.FC = () => {
   const [trapTotal, setTrapTotal] = useState<number | null>(null);
   const [pagedTraps, setPagedTraps] = useState<ReceivedTrapEvent[]>([]);
   const pageRequest = useRef(0);
+  const selectedOffset = useRef(0);
+  const selectPage = useCallback((next: number) => {
+    if (selectedOffset.current === next) return;
+    selectedOffset.current = next;
+    pageRequest.current++;
+    setPagedTraps([]);
+    setTrapOffset(next);
+  }, []);
   const mounted = useRef(false);
   const exportRequest = useRef<AbortController | null>(null);
   const decodeRequest = useRef(0);
@@ -222,15 +231,22 @@ export const TrapsWorkspace: React.FC = () => {
   }, []);
 
   const loadTrapsPage = useCallback(
-    async (offset = trapOffset) => {
+    async (offset: number) => {
+      if (offset !== selectedOffset.current) return;
       const request = ++pageRequest.current;
       const apply = offset === 0 ? beginTrapSnapshot() : null;
       setLoadingTraps(true);
       try {
-        const res = await api.listReceivedTraps(TRAPS_PAGE_LIMIT, offset);
+        const res = await api.listReceivedTraps(offset === 0 ? RECENT_TRAP_LIMIT : TRAPS_PAGE_LIMIT, offset);
         if (request !== pageRequest.current) return;
         const rows = res.data || res.traps || [];
-        setTrapTotal(typeof res.total === 'number' ? res.total : rows.length);
+        const total = typeof res.total === 'number' ? res.total : rows.length;
+        setTrapTotal(total);
+        const last = Math.floor(Math.max(0, total - 1) / TRAPS_PAGE_LIMIT) * TRAPS_PAGE_LIMIT;
+        if (offset > last) {
+          selectPage(last);
+          return;
+        }
         if (apply) {
           apply(rows);
         } else {
@@ -242,7 +258,7 @@ export const TrapsWorkspace: React.FC = () => {
         if (request === pageRequest.current) setLoadingTraps(false);
       }
     },
-    [notify, beginTrapSnapshot, trapOffset]
+    [notify, beginTrapSnapshot, selectPage]
   );
 
   useEffect(() => {
@@ -251,10 +267,11 @@ export const TrapsWorkspace: React.FC = () => {
 
   // Keep total estimate aligned when WebSocket pushes new live traps at offset 0
   useEffect(() => {
-    if (trapOffset === 0 && trapTotal !== null && recentTraps.length > trapTotal) {
-      setTrapTotal(recentTraps.length);
+    const persistedCount = recentTraps.filter(row => row.id != null).length;
+    if (trapOffset === 0 && trapTotal !== null && persistedCount > trapTotal) {
+      setTrapTotal(persistedCount);
     }
-  }, [recentTraps.length, trapOffset, trapTotal]);
+  }, [recentTraps, trapOffset, trapTotal]);
 
   const filteredCatalog = useMemo(() => {
     const q = catalogFilter.trim().toLowerCase();
@@ -588,24 +605,33 @@ export const TrapsWorkspace: React.FC = () => {
     }
   };
 
-  const handleDeleteTrap = async (id: number | null) => {
+  const handleDeleteTrap = async (trap: ReceivedTrapEvent) => {
+    const id = trap.id;
     if (id == null) {
       notify('This trap event cannot be deleted (missing server ID).', 'warning');
       return;
     }
+    const removal = beginTrapRemoval(id, trap.timestamp);
     try {
-      const removal = beginTrapRemoval(id);
-      await api.deleteReceivedTrap(id);
-      await removal.commit();
+      await removal.remove();
+      const reconciliation = removal.commit();
       if (!mounted.current || !removal.isCurrent()) return;
-      pageRequest.current++;
-      setLoadingTraps(false);
-      setPagedTraps((prev) => prev.filter((t) => t.id !== id));
-      setTrapTotal((prev) => (prev != null ? Math.max(0, prev - 1) : prev));
-      if (inspectedTrap?.id === id) setInspectedTrap(null);
+      const revision = ++pageRequest.current;
+      setInspectedTrap(prev => prev?.id === id && prev.timestamp === trap.timestamp ? null : prev);
       notify('Trap event removed.', 'info');
+      // A page selected while DELETE was in flight needs its own new read,
+      // not a client-side filter of the old page or a guessed count.
+      if (selectedOffset.current !== 0) {
+        await loadTrapsPage(selectedOffset.current);
+      } else {
+        const total = await reconciliation;
+        if (mounted.current && removal.isCurrent() && revision === pageRequest.current) {
+          setLoadingTraps(false);
+          if (typeof total === 'number') setTrapTotal(total);
+        }
+      }
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Delete failed', 'error');
+      if (mounted.current && removal.isCurrent()) notify(err instanceof Error ? err.message : 'Delete failed', 'error');
     }
   };
 
@@ -618,14 +644,14 @@ export const TrapsWorkspace: React.FC = () => {
     });
     if (!ok || !mounted.current || !removal.isCurrent()) return;
     try {
-      await api.clearReceivedTraps();
+      await removal.remove();
       const reconciliation = removal.commit();
       if (!mounted.current || !removal.isCurrent()) return;
       pageRequest.current++;
       setLoadingTraps(false);
       setPagedTraps([]);
       setTrapTotal(0);
-      setTrapOffset(0);
+      selectPage(0);
       setInspectedTrap(null);
       notify('Received traps cleared.', 'info');
       const revision = pageRequest.current;
@@ -634,7 +660,7 @@ export const TrapsWorkspace: React.FC = () => {
         setTrapTotal(total);
       }
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Clear failed', 'error');
+      if (mounted.current && removal.isCurrent()) notify(err instanceof Error ? err.message : 'Clear failed', 'error');
     }
   };
 
@@ -686,7 +712,9 @@ export const TrapsWorkspace: React.FC = () => {
     }
   };
 
-  const activeTrapsSource = trapOffset === 0 ? recentTraps : pagedTraps;
+  const unsaved = useMemo(() => recentTraps.filter(row => row.id == null), [recentTraps]);
+  const activeTrapsSource = useMemo(() => trapOffset === 0
+    ? recentTraps.filter(row => row.id != null).slice(0, TRAPS_PAGE_LIMIT) : pagedTraps, [trapOffset, recentTraps, pagedTraps]);
 
   const indexedTraps = useMemo(
     () =>
@@ -731,9 +759,7 @@ export const TrapsWorkspace: React.FC = () => {
         const sb = String(b.source || `${b.source_ip || ''}:${b.source_port || ''}`);
         return sortDir === 'asc' ? sa.localeCompare(sb) : sb.localeCompare(sa);
       }
-      const ta = Date.parse(a.timestamp || '') || 0;
-      const tb = Date.parse(b.timestamp || '') || 0;
-      return sortDir === 'asc' ? ta - tb : tb - ta;
+      return sortDir === 'asc' ? trapOrder(b, a) : trapOrder(a, b);
     });
   }, [activeTrapsSource, indexedTraps, search, sortCol, sortDir]);
 
@@ -755,7 +781,7 @@ export const TrapsWorkspace: React.FC = () => {
     const latest = activeTrapsSource[0];
     return {
       total: trapTotal ?? activeTrapsSource.length,
-      lastReceived: latest ? formatRelativeTime(latest.timestamp) : '—',
+      lastReceived: latest ? formatRelativeTime(trapInstant(latest.timestamp)) : '—',
       topSource: topCount > 0 ? `${topSource} (${topCount})` : '—',
       uptime: formatUptime(liveUptime),
     };
@@ -773,10 +799,10 @@ export const TrapsWorkspace: React.FC = () => {
   const stepPage = (dir: 'newer' | 'older') => {
     const total = trapTotal ?? 0;
     if (dir === 'newer') {
-      setTrapOffset((prev) => Math.max(0, prev - TRAPS_PAGE_LIMIT));
+      selectPage(Math.max(0, selectedOffset.current - TRAPS_PAGE_LIMIT));
     } else {
       const lastPageStart = Math.floor(Math.max(0, total - 1) / TRAPS_PAGE_LIMIT) * TRAPS_PAGE_LIMIT;
-      setTrapOffset((prev) => Math.min(lastPageStart, prev + TRAPS_PAGE_LIMIT));
+      selectPage(Math.min(lastPageStart, selectedOffset.current + TRAPS_PAGE_LIMIT));
     }
   };
 
@@ -1399,6 +1425,16 @@ export const TrapsWorkspace: React.FC = () => {
             </div>
           </div>
 
+          {unsaved.length > 0 && (
+            <details className="px-4 py-2 text-xs">
+              <summary>Live only: {unsaved.length} not saved to history (latest 10)</summary>
+              <ul>{unsaved.map((trap, index) => (
+                <li key={index}><button type="button" onClick={() => openInspector(trap)}>
+                  {trap.trap_type || trap.trap_name || 'SNMP trap'} · {trap.source || trap.source_ip || 'Unknown source'}
+                </button></li>
+              ))}</ul>
+            </details>
+          )}
           <div className="flex-1 overflow-auto">
             {filteredTraps.length === 0 ? (
               <EmptyPane
@@ -1487,7 +1523,7 @@ export const TrapsWorkspace: React.FC = () => {
                         className="hover:bg-[var(--tui-bg-hover)] transition-colors"
                       >
                         <td className="py-2.5 px-2.5 text-[var(--tui-ink-muted)] whitespace-nowrap truncate">
-                          {formatRelativeTime(trap.timestamp)}
+                          {formatRelativeTime(trapInstant(trap.timestamp))}
                         </td>
                         <td
                           title={sourceText}
@@ -1535,7 +1571,7 @@ export const TrapsWorkspace: React.FC = () => {
                             <button
                               type="button"
                               disabled={trap.id == null}
-                              onClick={() => void handleDeleteTrap(trap.id)}
+                              onClick={() => void handleDeleteTrap(trap)}
                               aria-label={`Delete trap ${trap.id ?? idx + 1}`}
                               title="Delete"
                               className="p-1.5 rounded border border-[var(--tui-danger-border)] hover:bg-[var(--tui-danger-soft)] text-[var(--tui-danger-ink)] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"

@@ -167,3 +167,28 @@ def test_trap_export_serves_authenticated_json_snapshot(isolated_db):
         assert len(rows) == 1
         assert rows == client.get("/api/traps", headers=headers).json()["data"]
         assert "fixture-only" not in export.text
+
+
+def test_trap_window_and_guarded_delete_on_reused_sqlite_id(isolated_db):
+    from datetime import datetime
+    from app.main import create_app
+    from app.services.history import EventHistoryService
+
+    history = EventHistoryService(isolated_db["settings"])
+    def record(us):
+        return history.record_event(direction="received", pdu_type="trap", event={},
+                                    recorded_at=datetime(2026, 12, 1, 12, 30, 0, us))
+    original = record(101)
+    with TestClient(create_app()) as client:
+        token = client.post("/api/settings/login", json={"username": "admin", "password": "admin123"}).json()["token"]
+        headers = {"X-Auth-Token": token}
+        def remove(event):
+            return client.delete(f"/api/traps/{event['event_id']}", params={"expected_at": event["recorded_at"]},
+                                 headers=headers)
+        assert remove(original).status_code == 200
+        replacement = record(102)
+        assert replacement["event_id"] == original["event_id"]
+        assert remove(original).status_code == 409
+        assert client.get("/api/traps?limit=250", headers=headers).json()["data"][0]["timestamp"] == replacement["recorded_at"]
+        assert client.get("/api/traps?limit=251", headers=headers).status_code == 422
+        assert remove(replacement).status_code == 200

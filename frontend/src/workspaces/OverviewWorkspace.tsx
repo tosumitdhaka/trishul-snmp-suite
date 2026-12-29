@@ -12,6 +12,7 @@ import {
   Sliders,
   Square,
 } from 'lucide-react';
+import { trapInstant } from '../lib/trapHistory';
 import { formatRelativeTime, formatUptime } from '../lib/workbench';
 import { useWorkbench } from '../context/WorkbenchContext';
 import {
@@ -287,7 +288,7 @@ export const OverviewWorkspace: React.FC = () => {
                   </span>
                 </div>
                 <span className="font-mono text-[11px] text-[var(--tui-ink-muted)] whitespace-nowrap shrink-0">
-                  {formatRelativeTime(trap.timestamp)}
+                  {formatRelativeTime(trapInstant(trap.timestamp))}
                 </span>
               </div>
             ))}

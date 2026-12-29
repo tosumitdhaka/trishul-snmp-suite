@@ -320,14 +320,10 @@ def juniper_source_files(directory: Path) -> list[Path]:
     )
 
 
-class UnsupportedRealtime(RuntimeError):
-    """The release did not negotiate the browser protocol used for comparison."""
-
-
 def require_realtime_marker(websocket) -> None:
     if websocket.subprotocol != "trishul-auth":
         # Do not include the offered/returned protocols: they may carry credentials.
-        raise UnsupportedRealtime("release did not select the trishul-auth WebSocket marker")
+        raise RuntimeError("release did not select the trishul-auth WebSocket marker")
 
 
 async def measure_ws_handshake(base_url: str, token: str) -> dict[str, Any]:
@@ -458,10 +454,9 @@ def benchmark_release(spec: ReleaseSpec, juniper_files: list[Path]) -> dict[str,
 
         unsupported = realtime_capability(meta, spec.image)
         if not unsupported:
-            try:
-                result["websocket"] = asyncio.run(measure_ws_handshake(spec.base_url, token))
-            except UnsupportedRealtime as exc:
-                unsupported = str(exc)
+            # Unexpected negotiation failure on an image not explicitly known
+            # to be historical is a failed comparison, not missing capability.
+            result["websocket"] = asyncio.run(measure_ws_handshake(spec.base_url, token))
         if unsupported:
             result["websocket"] = {"status": "unsupported", "reason": unsupported}
 
@@ -542,12 +537,9 @@ def benchmark_release(spec: ReleaseSpec, juniper_files: list[Path]) -> dict[str,
         before_count = count_trap_events(before_traps.json())
 
         if not unsupported:
-            try:
-                trap_flow = asyncio.run(measure_ws_trap_delivery(
-                    base_url=spec.base_url, token=token, send_trap=send_trap,
-                ))
-            except UnsupportedRealtime as exc:
-                unsupported = str(exc)
+            trap_flow = asyncio.run(measure_ws_trap_delivery(
+                base_url=spec.base_url, token=token, send_trap=send_trap,
+            ))
         if unsupported:
             # Negotiation is checked before sending, so this is the only send.
             sent = send_trap()

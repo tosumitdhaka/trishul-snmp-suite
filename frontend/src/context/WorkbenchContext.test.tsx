@@ -72,31 +72,6 @@ describe('WorkbenchContext confirm() & telemetry isolation', () => {
       act(() => ctx.setTrapsPaused(false));
       expect(ids()).toEqual([5, 4, 3, 2]);
 
-      // Commit/send ordering is not response ordering. The fresh read must
-      // recover ID 2 reused by SQLite after the delete, not the deleted ID 2.
-      for (const paused of [true, false]) {
-        act(() => ctx.setTrapsPaused(paused));
-        const begin = ctx.beginTrapRemoval();
-        const afterCommit = { ...row(2), source: 'post-commit' };
-        act(() => Socket.instance.onmessage?.({ data: JSON.stringify({ type: 'trap', trap: afterCommit }) }));
-        let resolvePage!: (res: { data: typeof afterCommit[]; total: number }) => void;
-        vi.mocked(api.listReceivedTraps).mockImplementationOnce(() =>
-          new Promise(resolve => { resolvePage = resolve; }));
-        let reconciliation!: Promise<number | null>;
-        act(() => { reconciliation = begin.commit(); });
-        act(() => receive(9)); // after the acknowledgement, during the fresh read
-        await act(async () => {
-          resolvePage({ data: [afterCommit], total: 1 });
-          await reconciliation;
-        });
-        if (paused) {
-          expect(ids()).toEqual([]);
-          expect(ctx.bufferedTrapCount).toBe(2);
-          act(() => ctx.setTrapsPaused(false));
-        }
-        expect(ids()).toEqual([9, 2]);
-        expect(telemetryStore.getSnapshot().recentTraps[1].source).toBe('post-commit');
-      }
       const slowPage = ctx.beginTrapSnapshot();
       act(() => {
         // The most recent timestamp/ID arrives first. Older late messages must
@@ -108,6 +83,59 @@ describe('WorkbenchContext confirm() & telemetry isolation', () => {
         slowPage([row(2)]);
       });
       expect(ids()).toEqual([42, ...Array.from({ length: 249 }, (_, i) => 500 - i)]);
+      // A mutation is a persistence boundary, not a WebSocket receipt-time
+      // boundary. The same numeric id may now name a different stored event.
+      for (const [index, paused] of [true, false].entries()) {
+        const afterCommit = { ...row(2), source: 'post-commit' };
+        act(() => { ctx.beginTrapSnapshot()([row(2)]); ctx.setTrapsPaused(paused); });
+        const begin = ctx.beginTrapRemoval(index ? 2 : undefined);
+        act(() => Socket.instance.onmessage?.({ data: JSON.stringify({ type: 'trap', trap: afterCommit }) }));
+        let resolvePage!: (res: { data: typeof afterCommit[]; total: number }) => void;
+        vi.mocked(api.listReceivedTraps).mockImplementationOnce(() => new Promise(resolve => { resolvePage = resolve; }));
+        let reconciliation!: Promise<number | null>;
+        act(() => { reconciliation = begin.commit(); });
+        act(() => { receive(9); receive(2); }); // stale frames crossing a fresh read
+        await act(async () => {
+          resolvePage({ data: [afterCommit], total: 1 });
+          await reconciliation;
+        });
+        if (paused) {
+          expect(ids()).toEqual([]);
+          expect(ctx.bufferedTrapCount).toBe(1);
+          act(() => ctx.setTrapsPaused(false));
+        }
+        expect(ids()).toEqual([2]);
+        expect(telemetryStore.getSnapshot().recentTraps[0].source).toBe('post-commit');
+      }
+      // Bursts trigger at most one read plus one trailing read. No old
+      // payload may be visible, even transiently, while either read waits.
+      try {
+        // Let the previous tests' scheduled reconciliation settle.
+        vi.mocked(api.listReceivedTraps).mockResolvedValue({ data: [row(2)], total: 1 });
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
+        vi.useFakeTimers();
+        vi.mocked(api.listReceivedTraps).mockClear();
+        let complete!: (res: { data: ReturnType<typeof row>[]; total: number }) => void;
+        vi.mocked(api.listReceivedTraps).mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+        act(() => { for (let i = 0; i < 80; i++) receive(9); });
+        await act(async () => vi.advanceTimersByTimeAsync(500));
+        expect(api.listReceivedTraps).toHaveBeenCalledTimes(1);
+        act(() => { receive(9); receive(10); }); // only 10 is persisted
+        await act(async () => vi.advanceTimersByTimeAsync(1000));
+        expect(api.listReceivedTraps).toHaveBeenCalledTimes(1);
+        expect(ids()).toEqual([2]);
+        vi.mocked(api.listReceivedTraps).mockResolvedValue({ data: [row(10), row(2)], total: 2 });
+        await act(async () => { complete({ data: [row(2)], total: 1 }); });
+        await act(async () => vi.advanceTimersByTimeAsync(500));
+        expect(api.listReceivedTraps).toHaveBeenCalledTimes(2);
+        expect(ids()).toEqual([10, 2]);
+        vi.mocked(api.listReceivedTraps).mockResolvedValue({ data: [], total: 0 });
+      } finally { vi.useRealTimers(); }
+      act(() => {
+        Socket.instance.onmessage?.({ data: JSON.stringify({ type: 'trap', trap: { ...row(1), id: null } }) });
+        ctx.beginTrapSnapshot()([]);
+      });
+      expect(ids()).toEqual([null]); // live only, not erased by persisted reads
       act(() => ctx.setTrapsPaused(true));
       const stale = ctx.beginTrapSnapshot();
       act(() => { receive(6); void ctx.beginTrapRemoval().commit(); stale([row(2)]); });
@@ -119,6 +147,17 @@ describe('WorkbenchContext confirm() & telemetry isolation', () => {
       const previousSession = ctx.beginTrapSnapshot();
       const previousRemoval = ctx.beginTrapRemoval();
       let confirmation!: Promise<boolean>;
+      act(() => { confirmation = ctx.confirm({ title: 'Clear traps?', message: 'Delete old history?' }); });
+      // Another tab may replace the shared credential before this tab even
+      // receives its storage event. A stale confirmation must not adopt it.
+      setStoredSession('replacement-fixture', 'replacement');
+      const clear = vi.spyOn(api, 'clearReceivedTraps');
+      expect(previousRemoval.isCurrent()).toBe(false);
+      await expect(previousRemoval.remove()).rejects.toThrow('Session changed');
+      act(() => ctx.resolveConfirm(true));
+      await expect(confirmation).resolves.toBe(false);
+      expect(clear).not.toHaveBeenCalled();
+      setStoredSession('fixture-only', 'admin');
       act(() => { confirmation = ctx.confirm({ title: 'Clear traps?', message: 'Delete old history?' }); });
       act(() => Socket.instance.onclose?.({ code: 4001 }));
       expect(ctx.authenticated).toBe(false);

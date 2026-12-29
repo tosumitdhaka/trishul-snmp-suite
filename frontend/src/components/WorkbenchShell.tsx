@@ -60,6 +60,11 @@ export const WorkbenchShell: React.FC<{ children: React.ReactNode }> = ({ childr
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
+  const userMenuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const userMenuFirstItemRef = useRef<HTMLButtonElement | null>(null);
+  const userMenuLastItemRef = useRef<HTMLButtonElement | null>(null);
+  const menuOpenFocus = useRef<'first' | 'last'>('first');
+  const mobileMenuButtonRef = useRef<HTMLButtonElement | null>(null);
   const [railExpanded, setRailExpanded] = useState<boolean>(() => {
     try {
       return localStorage.getItem(RAIL_STORAGE_KEY) === '1';
@@ -102,8 +107,26 @@ export const WorkbenchShell: React.FC<{ children: React.ReactNode }> = ({ childr
         setUserMenuOpen(false);
       }
     };
+    const first = userMenuFirstItemRef.current;
+    const last = userMenuLastItemRef.current;
+    (menuOpenFocus.current === 'last' ? last : first)?.focus();
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setUserMenuOpen(false);
+      const menu = userMenuRef.current;
+      if (!menu?.contains(document.activeElement)) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setUserMenuOpen(false);
+        userMenuButtonRef.current?.focus();
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+        e.preventDefault();
+        const next = e.key === 'Home' ? first : e.key === 'End' ? last :
+          document.activeElement === first ? last : first;
+        next?.focus();
+      } else if (e.key === 'Tab') {
+        // Restore the trigger before native tab navigation leaves the menu.
+        userMenuButtonRef.current?.focus();
+        setUserMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
@@ -259,7 +282,7 @@ export const WorkbenchShell: React.FC<{ children: React.ReactNode }> = ({ childr
       <Dialog.Root open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-50 md:hidden bg-[var(--tui-backdrop)] backdrop-blur-[2px]" />
-          <Dialog.Content className="fixed inset-y-0 left-0 z-50 md:hidden w-64 h-full flex flex-col bg-[var(--tui-rail-bg)] text-[var(--tui-rail-ink-strong)] border-r border-[var(--tui-rail-border)] shadow-2xl">
+          <Dialog.Content onCloseAutoFocus={(event) => { event.preventDefault(); mobileMenuButtonRef.current?.focus(); }} className="fixed inset-y-0 left-0 z-50 md:hidden w-64 h-full flex flex-col bg-[var(--tui-rail-bg)] text-[var(--tui-rail-ink-strong)] border-r border-[var(--tui-rail-border)] shadow-2xl">
             <div className="h-14 px-4 flex items-center justify-between border-b border-[var(--tui-rail-border)]">
               <div className="flex items-center gap-2.5">
                 <TrishulMark className="w-5 h-5" />
@@ -325,50 +348,61 @@ export const WorkbenchShell: React.FC<{ children: React.ReactNode }> = ({ childr
       {/* Main Column */}
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
         {/* Single-Row Architectural Command Topbar (52px) */}
-        <header className="h-[52px] shrink-0 px-4 lg:px-6 flex items-center justify-between gap-4 bg-[var(--tui-bg-surface)] border-b border-[var(--tui-border-default)]">
+        <header className="min-h-[52px] shrink-0 px-2 md:px-4 lg:px-6 py-1 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-1 md:gap-4 bg-[var(--tui-bg-surface)] border-b border-[var(--tui-border-default)]">
           {/* Left: Contextual Breadcrumb */}
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
             <button
+              ref={mobileMenuButtonRef}
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open navigation menu"
               aria-expanded={mobileMenuOpen}
-              className="md:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-md border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] cursor-pointer"
+              className="md:hidden shrink-0 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-md border border-[var(--tui-border-control)] text-[var(--tui-ink-primary)] cursor-pointer"
             >
               <Menu className="w-4 h-4" />
             </button>
-            <span className="hidden sm:inline text-xs font-medium text-[var(--tui-ink-muted)] whitespace-nowrap">
+            <span className="hidden lg:inline text-xs font-medium text-[var(--tui-ink-muted)] whitespace-nowrap">
               Trishul
             </span>
-            <span className="hidden sm:inline text-[var(--tui-border-strong)] select-none">/</span>
-            <h1 className="text-sm font-semibold tracking-tight text-[var(--tui-ink-primary)] whitespace-nowrap truncate">
+            <span className="hidden lg:inline text-[var(--tui-border-strong)] select-none">/</span>
+            <h1 className="min-w-0 flex-1 sm:flex-none text-sm font-semibold tracking-tight text-[var(--tui-ink-primary)] whitespace-nowrap truncate">
               {currentNav.label}
             </h1>
+            <div className="flex md:hidden">
+            <StatusLabel
+              tone={wsStatus === 'online' ? 'success' : wsStatus === 'connecting' ? 'warning' : 'danger'}
+              label={wsStatus === 'online' ? 'Live' : wsStatus === 'connecting' ? 'Connecting' : 'Offline'}
+              liveDot
+            />
+            </div>
             <span className="hidden xl:inline text-xs text-[var(--tui-ink-muted)] truncate">
               · {currentNav.subtitle}
             </span>
           </div>
 
           {/* Right: Command Palette Trigger + Live Status + Account */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
               aria-label="Open command palette"
-              className="inline-flex items-center justify-center gap-2 h-8 max-md:min-h-[44px] max-md:min-w-[44px] px-2.5 sm:px-3 rounded-md border border-[var(--tui-border-control)] bg-[var(--tui-bg-subtle)] hover:bg-[var(--tui-bg-hover)] text-xs text-[var(--tui-ink-muted)] transition-colors whitespace-nowrap cursor-pointer"
+              className="flex-1 md:flex-none inline-flex items-center justify-center gap-2 h-8 max-md:min-h-[44px] max-md:min-w-[44px] px-2.5 sm:px-3 rounded-md border border-[var(--tui-border-control)] bg-[var(--tui-bg-subtle)] hover:bg-[var(--tui-bg-hover)] text-xs text-[var(--tui-ink-muted)] transition-colors whitespace-nowrap cursor-pointer"
             >
               <Command className="w-3.5 h-3.5 text-[var(--tui-ink-muted)]" />
-              <span className="hidden sm:inline">Search OIDs &amp; actions...</span>
+              <span className="lg:hidden">Search</span>
+              <span className="hidden lg:inline">Search OIDs &amp; actions...</span>
               <kbd className="hidden sm:inline px-1.5 py-0.5 text-[10px] font-mono rounded bg-[var(--tui-bg-surface)] border border-[var(--tui-border-default)] text-[var(--tui-ink-secondary)]">
                 ⌘K
               </kbd>
             </button>
 
+            <div className="hidden md:flex">
             <StatusLabel
               tone={wsStatus === 'online' ? 'success' : wsStatus === 'connecting' ? 'warning' : 'danger'}
               label={wsStatus === 'online' ? 'Live' : wsStatus === 'connecting' ? 'Connecting' : 'Offline'}
               liveDot
             />
+            </div>
 
             <button
               type="button"
@@ -383,11 +417,26 @@ export const WorkbenchShell: React.FC<{ children: React.ReactNode }> = ({ childr
             <div ref={userMenuRef} className="relative">
               <button
                 type="button"
-                onClick={() => setUserMenuOpen((prev) => !prev)}
+                ref={userMenuButtonRef}
+                aria-label={`Account (${username})`}
+                onClick={() => {
+                  menuOpenFocus.current = 'first';
+                  setUserMenuOpen((prev) => !prev);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    menuOpenFocus.current = event.key === 'ArrowDown' ? 'first' : 'last';
+                    if (userMenuOpen) {
+                      (menuOpenFocus.current === 'first' ? userMenuFirstItemRef : userMenuLastItemRef).current?.focus();
+                    } else setUserMenuOpen(true);
+                  }
+                }}
                 aria-expanded={userMenuOpen}
                 aria-haspopup="menu"
                 title={`Account (${username})`}
-                className="inline-flex items-center gap-2 h-8 max-md:min-h-[44px] px-2.5 rounded-md border border-[var(--tui-border-control)] bg-[var(--tui-bg-surface)] hover:bg-[var(--tui-bg-hover)] text-xs font-medium text-[var(--tui-ink-primary)] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-2 h-8 max-md:min-h-[44px] max-md:min-w-[44px] px-2.5 rounded-md border border-[var(--tui-border-control)] bg-[var(--tui-bg-surface)] hover:bg-[var(--tui-bg-hover)] text-xs font-medium text-[var(--tui-ink-primary)] transition-colors cursor-pointer"
               >
                 <span className="w-5 h-5 rounded-full bg-[var(--tui-bg-muted)] border border-[var(--tui-border-default)] flex items-center justify-center text-[10px] font-mono font-semibold uppercase">
                   {username.slice(0, 1)}
@@ -411,8 +460,11 @@ export const WorkbenchShell: React.FC<{ children: React.ReactNode }> = ({ childr
                   <button
                     type="button"
                     role="menuitem"
+                    ref={userMenuFirstItemRef}
+                    tabIndex={-1}
                     onClick={() => {
                       setUserMenuOpen(false);
+                      userMenuButtonRef.current?.focus();
                       navigate('settings');
                     }}
                     className="w-full px-3 py-2 text-left text-xs text-[var(--tui-ink-primary)] hover:bg-[var(--tui-bg-hover)] flex items-center gap-2 cursor-pointer"
@@ -423,8 +475,11 @@ export const WorkbenchShell: React.FC<{ children: React.ReactNode }> = ({ childr
                   <button
                     type="button"
                     role="menuitem"
+                    ref={userMenuLastItemRef}
+                    tabIndex={-1}
                     onClick={() => {
                       setUserMenuOpen(false);
+                      userMenuButtonRef.current?.focus();
                       void logout();
                     }}
                     className="w-full px-3 py-2 text-left text-xs text-[var(--tui-danger-ink)] hover:bg-[var(--tui-danger-soft)] flex items-center gap-2 cursor-pointer"

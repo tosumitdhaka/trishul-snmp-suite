@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  TOKEN_KEY,
   ApiError,
   api,
   clearStoredSession,
@@ -9,6 +10,7 @@ import {
   setStoredSession,
   setUnauthorizedHandler,
 } from '../lib/api';
+import { RECENT_TRAP_LIMIT, trapOrder } from '../lib/trapHistory';
 import { toggleSimulatorService, toggleTrapReceiverService } from '../lib/serviceActions';
 import { appendBatchedSimulatorLog, normalizeSimulatorLog } from '../lib/workbench';
 import { telemetryStore, type WsStatus } from './telemetryStore';
@@ -79,7 +81,8 @@ interface WorkbenchContextValue {
   mergeMibSummary: (partial: Partial<MibSummary>) => void;
   clearLocalSimulatorLogs: () => void;
   beginTrapSnapshot: () => (rows: ReceivedTrapEvent[]) => boolean;
-  beginTrapRemoval: (id?: number) => {
+  beginTrapRemoval: (id?: number, timestamp?: string) => {
+    remove: () => Promise<void>;
     isCurrent: () => boolean;
     commit: () => Promise<number | null>;
   };
@@ -124,21 +127,14 @@ const WS_PONG_TIMEOUT_MS = 5000;
 const WS_RECONNECT_BASE_MS = 1000;
 const WS_RECONNECT_MAX_MS = 30000;
 const REST_OFFLINE_POLL_MS = 5000;
-const MAX_RECENT_TRAPS = 250;
-// Match history's recorded_at DESC, id DESC order, including out-of-order frames.
-function trapOrder(a: ReceivedTrapEvent, b: ReceivedTrapEvent): number {
-  return (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0) ||
-    (b.id ?? 0) - (a.id ?? 0);
-}
-
 function newestTraps(rows: ReceivedTrapEvent[]): ReceivedTrapEvent[] {
   const seen = new Set<number>();
   return rows.filter((row) => {
-    if (row.id == null) return true;
+    if (row.id == null) return false;
     if (seen.has(row.id)) return false;
     seen.add(row.id);
     return true;
-  }).sort(trapOrder).slice(0, MAX_RECENT_TRAPS);
+  }).sort(trapOrder).slice(0, RECENT_TRAP_LIMIT);
 }
 
 function workspaceFromLocation(): WorkspaceId {
@@ -190,11 +186,18 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [trapsPaused, setPaused] = useState(false);
   const [bufferedTrapCount, setBufferedTrapCount] = useState(0);
   const sessionGeneration = useRef(0);
+  const checkedToken = useRef(getStoredToken());
+  const [authRevision, setAuthRevision] = useState(0);
+  const historyNeedsRead = useRef(false);
   const stagedTraps = useRef<ReceivedTrapEvent[] | null>(null);
   const arrivals = useRef<{ seq: number; row: ReceivedTrapEvent }[]>([]);
   const trapsPausedRef = useRef(false);
+  // A notification without a database id cannot be recovered by REST.
+  const unsavedTraps = useRef<ReceivedTrapEvent[]>([]);
 
-  const presentTraps = useCallback((rows: ReceivedTrapEvent[]) => {
+  const presentTraps = useCallback((persisted: ReceivedTrapEvent[]) => {
+    const rows = unsavedTraps.current.length
+      ? [...persisted.filter(row => row.id != null), ...unsavedTraps.current].sort(trapOrder) : persisted;
     if (trapsPausedRef.current) {
       stagedTraps.current = rows;
       const visible = new Set(telemetryStore.getSnapshot().recentTraps.map((t) => t.id ?? t));
@@ -235,6 +238,9 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const clearTelemetryState = useCallback(() => {
     sessionGeneration.current++;
+    checkedToken.current = null;
+    historyNeedsRead.current = false;
+    unsavedTraps.current = [];
     pendingConfirmRef.current?.resolve(false);
     pendingConfirmRef.current = null;
     setConfirmState(null);
@@ -292,7 +298,10 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       pendingConfirmRef.current = null;
     }
     return new Promise<boolean>((resolve) => {
-      const next: ConfirmState = { ...options, resolve };
+      const token = checkedToken.current;
+      const generation = sessionGeneration.current;
+      const next: ConfirmState = { ...options, resolve: (approved) =>
+        resolve(approved && generation === sessionGeneration.current && token === getStoredToken()) };
       pendingConfirmRef.current = next;
       setConfirmState(next);
     });
@@ -396,9 +405,24 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => setUnauthorizedHandler(null);
   }, [clearTelemetryState]);
 
+  // Storage events arrive asynchronously. Cancel the previous operator's UI
+  // immediately, then verify the replacement with the normal boot path.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea !== localStorage || (event.key !== TOKEN_KEY && event.key !== null)) return;
+      clearTelemetryState();
+      setAuthenticated(false);
+      setAuthChecking(true);
+      setAuthRevision(n => n + 1);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [clearTelemetryState]);
+
   // Boot meta + auth check
   useEffect(() => {
     let active = true;
+    const generation = sessionGeneration.current;
     (async () => {
       try {
         const appMeta = await api.getMeta();
@@ -418,8 +442,9 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       try {
         const res = await api.checkAuth();
-        if (active) {
+        if (active && token === getStoredToken() && generation === sessionGeneration.current) {
           if (res.status === 'authenticated' && Boolean(res.user)) {
+            checkedToken.current = token;
             setStoredSession(token, res.user);
             setAuthenticated(true);
             setUsername(res.user);
@@ -429,24 +454,25 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }
         }
       } catch (err) {
-        if (active) {
+        if (active && token === getStoredToken() && generation === sessionGeneration.current) {
           if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
             clearStoredSession();
             setAuthenticated(false);
           } else {
             // Preserve stored session on transient network/5xx errors so reconnect can recover
+            checkedToken.current = token;
             setAuthenticated(true);
             setUsername(getStoredUsername());
           }
         }
       } finally {
-        if (active) setAuthChecking(false);
+        if (active && generation === sessionGeneration.current) setAuthChecking(false);
       }
     })();
     return () => {
       active = false;
     };
-  }, []);
+  }, [authRevision]);
 
   const mergeMibSummary = useCallback((partial: Partial<MibSummary>) => {
     setMibSummary((prev) => ({
@@ -492,34 +518,45 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   }, [presentTraps]);
 
-  const beginTrapRemoval = useCallback((id?: number) => {
+  const readTrapWindow = useCallback(async () => {
+    const apply = beginTrapSnapshot();
+    const page = await api.listReceivedTraps(RECENT_TRAP_LIMIT, 0);
+    return apply(page.data || page.traps || []) ? page.total : null;
+  }, [beginTrapSnapshot]);
+
+  const beginTrapRemoval = useCallback((id?: number, timestamp?: string) => {
     const generation = sessionGeneration.current;
-    const isCurrent = () => generation === sessionGeneration.current;
+    const token = checkedToken.current;
+    const isCurrent = () => !!token && token === getStoredToken() && generation === sessionGeneration.current;
+    const remove = async () => {
+      if (!token || !isCurrent()) throw new Error('Session changed; select the action again.');
+      // Bind the HTTP credential to the originating action; never substitute
+      // a credential subsequently written by another tab.
+      if (id === undefined) await api.clearReceivedTraps(token);
+      else await api.deleteReceivedTrap(id, token, timestamp);
+    };
     const commit = async () => {
       if (!isCurrent()) return null;
       domainSeqRef.current.traps = ++liveSeqRef.current;
+      historyNeedsRead.current = true;
       arrivals.current = [];
+      if (id === undefined) unsavedTraps.current = [];
       const remaining = (rows: ReceivedTrapEvent[]) => id === undefined ? [] : rows.filter((row) => row.id !== id);
       telemetryStore.setRecentTraps(remaining);
       if (stagedTraps.current !== null) presentTraps(remaining(stagedTraps.current));
-      if (id !== undefined) return null;
 
-      // The server may commit DELETE, persist a new trap, and broadcast it
-      // before the DELETE acknowledgement reaches this tab. A post-ack read
-      // distinguishes it from deleted rows, even if SQLite reused an ID.
-      const apply = beginTrapSnapshot();
+      // Frame receipt and DELETE ack are not persistence order. The server
+      // may already have reused a numeric id. From this point, only bounded
+      // database reads can put a frame's row back in this session's history.
       try {
-        const page = await api.listReceivedTraps(100, 0);
-        return apply(page.data || page.traps || []) ? page.total : null;
+        return await readTrapWindow();
       } catch {
-        if (generation === sessionGeneration.current) {
-          notify('History was cleared, but could not be refreshed. Use Refresh to check for new arrivals.', 'warning');
-        }
+        if (isCurrent()) notify('History changed, but could not be refreshed. Use Refresh to retry.', 'warning');
         return null;
       }
     };
-    return { isCurrent, commit };
-  }, [beginTrapSnapshot, notify, presentTraps]);
+    return { isCurrent, remove, commit };
+  }, [readTrapWindow, notify, presentTraps]);
 
   const refreshLiveState = useCallback(async () => {
     const seq = ++liveSeqRef.current;
@@ -530,7 +567,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       api.getStats(),
       api.getBundleSummary(),
       api.getSimulatorLogs(200),
-      api.listReceivedTraps(100, 0),
+      api.listReceivedTraps(RECENT_TRAP_LIMIT, 0),
     ]);
 
     if (simRes.status === 'fulfilled' && seq > domainSeqRef.current.simulator) {
@@ -578,6 +615,33 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     let offlinePollTimer: number | null = null;
     let reconnectAttempt = 0;
     let hasConnectedBefore = false;
+    let historyTimer: number | null = null;
+    let readingHistory = false;
+    let historyDirty = false;
+    let historyDelay = 500;
+    const session = checkedToken.current;
+    // One coalesced read at a time after mutation. If a frame crosses that
+    // read, schedule a trailing read instead of merging unverified payloads.
+    const invalidateHistory = () => {
+      historyDirty = true;
+      if (readingHistory || historyTimer !== null || disposed) return;
+      historyTimer = window.setTimeout(async () => {
+        historyTimer = null;
+        if (disposed || session !== getStoredToken()) return;
+        readingHistory = true;
+        historyDirty = false;
+        try {
+          await readTrapWindow();
+          historyDelay = 500;
+        } catch {
+          historyDelay = Math.min(10000, historyDelay * 2);
+          historyDirty = true; // refresh transient read failures with backoff
+        } finally {
+          readingHistory = false;
+          if (!disposed && historyDirty) invalidateHistory();
+        }
+      }, historyDelay);
+    };
 
     const clearHeartbeats = () => {
       if (pingTimer !== null) {
@@ -650,7 +714,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       };
 
       socket.onmessage = (event) => {
-        if (disposed || ws !== socket || typeof event.data !== 'string') return;
+        if (disposed || ws !== socket || token !== getStoredToken() || typeof event.data !== 'string') return;
         if (event.data === 'pong') {
           if (pongTimer !== null) {
             window.clearTimeout(pongTimer);
@@ -712,9 +776,18 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             );
           } else if (type === 'trap' && msg.trap) {
             const incoming = msg.trap as ReceivedTrapEvent;
+            if (incoming.id == null) {
+              unsavedTraps.current = [incoming, ...unsavedTraps.current].slice(0, 10);
+              presentTraps(stagedTraps.current ?? telemetryStore.getSnapshot().recentTraps);
+              return;
+            }
+            if (historyNeedsRead.current) {
+              invalidateHistory();
+              return;
+            }
             arrivals.current = [{ seq: ++liveSeqRef.current, row: incoming },
               ...arrivals.current.filter((e) => incoming.id == null || incoming.id !== e.row.id),
-            ].sort((a, b) => trapOrder(a.row, b.row)).slice(0, MAX_RECENT_TRAPS);
+            ].sort((a, b) => trapOrder(a.row, b.row)).slice(0, RECENT_TRAP_LIMIT);
             presentTraps(newestTraps([
               incoming, ...(stagedTraps.current ?? telemetryStore.getSnapshot().recentTraps),
             ]));
@@ -733,6 +806,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (disposed || ws !== socket) return;
         clearHeartbeats();
         telemetryStore.setWsStatus('offline');
+        if (token !== getStoredToken()) return;
         if (ev.code === 4001) {
           stopOfflinePolling();
           clearStoredSession();
@@ -777,6 +851,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     return () => {
       disposed = true;
+      if (historyTimer !== null) window.clearTimeout(historyTimer);
       window.removeEventListener('online', onOnline);
       clearHeartbeats();
       stopOfflinePolling();
@@ -789,7 +864,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       }
     };
-  }, [authenticated, clearTelemetryState, mergeMibSummary, notify, presentTraps, refreshLiveState]);
+  }, [authenticated, clearTelemetryState, mergeMibSummary, notify, presentTraps, readTrapWindow, refreshLiveState]);
 
   const toggleSimulator = useCallback(
     (override?: { port?: number; community?: string }) =>
@@ -818,17 +893,20 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const login = useCallback(async (user: string, pass: string) => {
     const res = await api.login(user, pass);
+    checkedToken.current = res.token;
     setStoredSession(res.token, res.username || user);
     setUsername(res.username || user);
     setAuthenticated(true);
   }, []);
 
   const logout = useCallback(async () => {
+    const token = checkedToken.current;
     try {
       await api.logout();
     } catch {
-      // clear local session regardless
+      // Clear the originating session even when its request failed.
     }
+    if (token !== getStoredToken()) return;
     clearStoredSession();
     setAuthenticated(false);
     clearTelemetryState();

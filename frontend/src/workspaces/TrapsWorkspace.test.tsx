@@ -19,7 +19,7 @@ const mockConfirm = vi.fn().mockResolvedValue(true);
 vi.mock('../context/WorkbenchContext', () => ({
   useWorkbench: () => ({
     beginTrapSnapshot: mockBeginTrapSnapshot,
-    beginTrapRemoval: () => ({ isCurrent: mockSessionCurrent, commit: mockRemoveLocalTraps }),
+    beginTrapRemoval: () => ({ isCurrent: mockSessionCurrent, remove: () => api.clearReceivedTraps(), commit: mockRemoveLocalTraps }),
     trapsPaused: false,
     setTrapsPaused: mockSetTrapsPaused,
     bufferedTrapCount: 0,

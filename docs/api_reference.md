@@ -99,9 +99,9 @@ Optional fields:
 - `POST /api/traps/replay/{event_id}` — replay a stored notification event with optional overrides (`host`, `port`, `community`, `timeout`, `retries`)
 - `POST /api/traps/decode` — decode an offline `hex` or `base64` BER notification payload (`{"payload": "...", "encoding": "hex", "source_host": "...", "source_port": 1162}`)
 - `POST /api/traps/resolve-mibs` — toggle live `resolve_mibs` preference without restarting the listener (`{"resolve_mibs": true}`)
-- `GET /api/traps` / `GET /api/traps/?limit=100&offset=0` — list recent received trap events (`limit` `1`–`200`, `offset` `>= 0`)
+- `GET /api/traps` / `GET /api/traps/?limit=100&offset=0` — list recent received trap events (`limit` `1`–`250`, `offset` `>= 0`)
 - `DELETE /api/traps` / `DELETE /api/traps/` — clear all received events
-- `DELETE /api/traps/{event_id}` — delete a single received trap event
+- `DELETE /api/traps/{event_id}` — delete a single received trap event; pass the selected row’s ISO timestamp as `expected_at` to reject stale selections (409)
 
 Send Trap / Inform request (`POST /api/traps/send` and `POST /api/traps/send-inform`):
 ```json

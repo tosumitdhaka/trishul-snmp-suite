@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased] (2.5.3 development)
 
+PR audit updated 2026-12-29. Replace this heading with the actual release date before tagging; this is not a released version.
+
 ### Migration
 - WebSocket clients must no longer put session tokens in the URL. Connect to
   `/api/ws` using an `Authorization: Bearer` header (native clients), or offer
@@ -25,13 +27,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Received-trap JSON downloads use `GET /api/traps/export` (authenticated).
   Each file reflects one ordered database read, including retained history above
   10,000 rows; later inserts and deletes cannot shift the download's pages.
+  Deploy the matching backend before the frontend. The UI validates the JSON
+  array before saving; unknown standalone `/api` routes return JSON 404.
+- `GET /api/traps` accepts up to 250 rows; the UI retains that whole live
+  window while presenting nonoverlapping 100-row pages. DELETE of a single
+  selected row can include `expected_at` to reject an outdated selection.
+  After a delete/clear, frames invalidate the bounded database window instead
+  of repopulating history with an already-deleted or reused ID. Notifications
+  without a stored ID remain inspectable separately (latest 10, live only).
 - The historical 1.4.1/2.0.0 comparison marks unsupported realtime metrics
   explicitly, continues REST and compile measurements, and writes its reports
-  before exiting 2 (incomplete). Exit 1 means a live run failed; 0 is complete.
+  before exiting 2 (incomplete). A missing marker on a capable image is a
+  failed run (exit 1), not a historical exception. Exit 0 means complete.
 
 Reliability, security hardening, and backend performance fixes covering issues #78–#85 and #87.
 
 ### Fixed
+- **Trap Console**: Page and pause state survive refresh, reconnect, deletion and concurrent arrivals. History preserves UTC and microsecond time order; trap deletion requests and confirmations stay bound to the originating operator session across tabs.
+- **Responsive shell and keyboard navigation**: Workspace names remain visible on phones without shrinking touch targets. Compact search is labeled, account actions support arrow keys, and Escape restores focus after closing menus, the drawer or the command palette.
 - **WebSocket Send Serialization (#78)**: Added a per-connection `asyncio.Lock` to `ManagedConnection` in `backend/app/services/realtime.py` and routed `pong` replies in `backend/app/api/routes/ws.py` through `ws_manager.send_text_to(...)` so concurrent broadcasts and direct sends cannot interleave or race.
 - **Failed MIB Upload Rollback (#79)**: `ShellMibMutationService.save_uploaded_mibs()` now tracks created and overwritten paths, deletes newly created files, restores overwritten backups, prunes empty upload directories, and resets source caches when compilation fails.
 - **Cache Generation Guards (#80)**: Added monotonic generation counters to `StateStore.snapshot()` (`backend/app/services/state_store.py`) and `AppSettingsService` (`backend/app/services/app_settings.py`) so concurrent stale reads cannot overwrite fresher committed writes.
@@ -47,6 +60,7 @@ Reliability, security hardening, and backend performance fixes covering issues #
 - **Backend Index, Ranking & Stats Optimizations (#87)**: Cached filtered `(module, type_filter)` OID indexes in `browser_service.py`, added a 5 s TTL cache with `asyncio.to_thread` around `rglob` upload counting in `stats_service.py`, switched `/api/mibs/objects` to `heapq.nsmallest`, and avoided eager `raw_lines` allocation in `walker_service.py`.
 
 ### Deferred
+- Remaining whole-app interactions and acceptance criteria: [UI follow-up backlog](reviews/v2.5.3-follow-up-ui-backlog.md).
 - **Frontend Tree/Walk Virtualization (#86)**: Deferred pending a frontend toolchain environment with installed `node_modules` for typechecking, build, and Vitest verification.
 
 ---
