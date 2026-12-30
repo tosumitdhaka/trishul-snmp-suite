@@ -10,9 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased] (2.5.3 development)
+## 2.5.3 — planned for 2026-12-30 (UTC)
 
-Planned release notes. Record a release date only when a release is actually cut.
+[Compare the candidate source with v2.5.2](https://github.com/tosumitdhaka/trishul-snmp-suite/compare/v2.5.2...fb50d140bb65a284b1a275e9f11c696445f079bd).
+The date is the planned release date, not confirmation of a tag or published image.
 
 ### Delivery
 - Merging no longer publishes a GHCR image. Only a new, matching stable tag
@@ -49,6 +50,10 @@ Planned release notes. Record a release date only when a release is actually cut
 ### Fixed
 - **Trap Console**: Page and pause state survive refresh, reconnect, deletion and concurrent arrivals. History preserves UTC and microsecond time order; trap deletion requests and confirmations stay bound to the originating operator session across tabs.
 - **Responsive shell and keyboard navigation**: Workspace names remain visible on phones without shrinking touch targets. Compact search is labeled, account actions support arrow keys, and Escape restores focus after closing menus, the drawer or the command palette.
+
+### Release verification
+- The [installed-candidate check](https://github.com/tosumitdhaka/trishul-snmp-suite/actions/runs/52763003289/job/163308255911) passed all nine operator flows in a real browser and local runtime, including loopback UDP and an authenticated WebSocket. The source installer and a clean pull from a private test registry started the same candidate image. Backed-up test volumes confirmed that migration preserves the old volume, copies nested and hidden files into an empty target, and leaves a nonempty target untouched.
+- That preflight tested commit `41f420b5`; the [merged candidate](https://github.com/tosumitdhaka/trishul-snmp-suite/commit/fb50d140bb65a284b1a275e9f11c696445f079bd) has the identical Git tree and [passed ordinary CI](https://github.com/tosumitdhaka/trishul-snmp-suite/actions/runs/52763678422). These are automated checks on disposable data, not a human sign-off or verification of a published image.
 
 ### Deferred
 - Remaining whole-app interactions and acceptance criteria: [UI follow-up backlog](reviews/v2.5.3-follow-up-ui-backlog.md).
