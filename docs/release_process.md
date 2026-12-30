@@ -16,12 +16,12 @@ Do not cut a release while release-blocking issues remain open.
 
 Version markers that must stay aligned:
 
-- `.env`
+- tracked `.env.example` (never release from a private/local `.env`)
 - `backend/app/core/config.py`
 - `backend/app/__init__.py`
-- `frontend/package.json`
+- `frontend/package.json` and both root version markers in `frontend/package-lock.json`
 - `docker-compose.yml`
-- `install-trishul-snmp-suite.sh`
+- standalone fallback in `install-trishul-snmp-suite.sh`
 - `docs/changelog.md`
 
 If the release changes packaging or startup behavior, also review:
@@ -29,7 +29,7 @@ If the release changes packaging or startup behavior, also review:
 - `Dockerfile`
 - `docs/installation_guide.md`
 - `docs/development_setup.md`
-- `docs/migration_to_trishul_snmp_suite.md`
+- the [installer migration instructions](installation_guide.md#upgrade-from-1x)
 
 ## 3. Update Release Notes
 
@@ -72,8 +72,8 @@ docker build -t trishul-snmp-suite-local:rc .
 
 ## 5. Manual Smoke
 
-Before publish, validate these flows in a local runtime built from the release
-candidate:
+Before pushing a tag, record pass/fail for **all nine** flows in a local runtime
+built from the exact candidate commit. A green unit-test run does not replace this:
 
 1. login, logout, and credential rotation
 2. `Dashboard` loads status and counters; live connection indicator stays online
@@ -85,40 +85,65 @@ candidate:
 8. `/api/meta`, `/api/health`, and `/docs` respond correctly
 9. `/api/ws` accepts an authenticated connection
 
-## 6. Tag the Release
+## 6. Installer and migration gate (before tagging)
 
-Create a version tag on the release commit and push it to trigger the CI release workflow:
+On disposable Docker hosts/volumes, with a backup of any data under test:
+
+1. Test the clean installer `up` pull/install path against the candidate using
+   a **private test registry** and an explicit `--image` override; the new
+   public version does not exist yet. Do not use the production GHCR package.
+2. Verify `up-local` builds and starts that same candidate checkout.
+3. Seed a disposable legacy volume, migrate, and check the data both in the
+   new volume and in the unchanged legacy volume; repeat with a nonempty new
+   volume and verify existing data is not replaced.
+4. Check the [migration guide](installation_guide.md#upgrade-from-1x) and the
+   version-specific changelog against what is and is not converted.
+
+Do not tag if any smoke, installer or volume check is failing or unverified.
+Keep evidence with the candidate SHA.
+
+## 7. Intentionally push one new version tag
+
+Merging a PR or pushing to `main` runs ordinary backend/frontend CI, **not**
+a release build. GitHub Pages remains independent and can publish documentation
+from `main`. A source version bump alone does not publish software.
+
+Once verification and release notes are complete, tag the exact approved commit
+from the release line. Replace both placeholders (no leading zeros or prerelease
+suffix). Push one new version in increasing numeric order, then wait for it to
+finish before pushing another:
 
 ```bash
-git tag v<VERSION> <commit-sha>
-git push origin v<VERSION>
+git tag -a "v${VERSION}" "${VERIFIED_COMMIT}" -m "Trishul SNMP Suite v${VERSION}"
+git push origin "refs/tags/v${VERSION}"
 ```
 
-- Tag the exact commit that represents the release (the finalize commit), not `HEAD` if `HEAD` has moved past it.
-- Tag in version order (older releases first) so the newest ends up as "Latest" on GitHub.
-- `.github/workflows/release.yml` will create the GitHub release automatically once the tag is pushed.
+Protect the `v*` tag namespace: allow only authorized release maintainers to
+create tags, and prohibit updates/deletions. Workflow checks detect changed
+refs; they are not a substitute for server-side tag protection. Never move,
+delete/recreate, or retag a version to retry.
 
-## 7. Publish Images
+## 8. What publishes
 
-Image publishing is automatic. After the release commit is pushed to `main`,
-GitHub Actions runs `.github/workflows/ghcr-publish.yml` and publishes:
+[`release.yml`](../.github/workflows/release.yml) accepts only the original
+push that creates a stable `vX.Y.Z`. No manual dispatch or downstream
+workflow completion can publish. Before building, it checks the live tag's
+commit, event SHA and tracked version markers, then requires the reusable
+read-only backend and frontend CI for that same commit to pass.
 
-- `ghcr.io/<owner>/trishul-snmp-suite:latest`
-- `ghcr.io/<owner>/trishul-snmp-suite:${APP_VERSION}`
+It builds a local OCI archive for `linux/amd64` and `linux/arm64`, rechecks the
+tag, and refuses an existing/newer stable GHCR version. It publishes the
+immutable `:X.Y.Z` alias, promotes its exact multi-platform digest to `:latest`,
+and verifies both before creating the GitHub Release. A newer stable tag or
+equal/newer GitHub Release also blocks publication. Push and CI alone do not
+create any release or image.
 
-Multi-architecture manifest for `linux/amd64` and `linux/arm64`.
-
-Before calling the release complete, verify the workflow run succeeded and the
-expected tags are available.
-
-## 8. Migration Checks
-
-Before shipping a public cut:
-
-1. verify `install-trishul-snmp-suite.sh up` on a clean host
-2. verify `up-local` from a local checkout
-3. verify old Docker volumes are preserved during migration
-4. verify the migration guide accurately documents what is and is not converted
+The registry and GitHub are separate services, so publication isn't atomic.
+A failure after the first registry write may leave a version image, or both
+aliases, without a GitHub Release. Stop, inspect the run, tag and both registry
+digests, then have a maintainer explicitly decide on recovery. The workflow
+will not replay writes on a rerun; prefer a reviewed, higher patch version for
+a corrected release. Until the final job succeeds, do not announce completion.
 
 ## 9. Post-Release Checks
 

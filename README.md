@@ -63,7 +63,7 @@ curl -LfsS -o install-trishul-snmp-suite.sh \
 <details>
 <summary>Installer options, pinned releases, and local builds</summary>
 
-The [installer](install-trishul-snmp-suite.sh) defaults to `:latest`; pass `--image` to pin a specific tag and `--platform` for `linux/amd64` or `linux/arm64`:
+The [installer](install-trishul-snmp-suite.sh) defaults to `:latest`, which advances only after a new version tag passes CI, not on a merge to `main`. Pass `--image` to pin a specific tag and `--platform` for `linux/amd64` or `linux/arm64`:
 
 ```bash
 ./install-trishul-snmp-suite.sh up --image ghcr.io/tosumitdhaka/trishul-snmp-suite:2.5.1
@@ -137,9 +137,9 @@ flowchart LR
 
 ## Benchmarks
 
-Apples-to-apples comparison between the last pre-sprint release (**`v2.3.0`**, 2026-11-22, `trishul-smi 0.5.3` / `trishul-snmp 0.6.2`) and current **`v2.5.1`** (`trishul-smi 0.6.0` / `trishul-snmp 0.7.2`, `InProcessMibProvider`, `SnmpClientPool` on 1 shared UDP socket, lazy `.tsmi` loading, debounced WS stats, and SQLite WAL). Both versions were measured back-to-back on the same host (Linux 6.12 x86_64, 2 vCPU, Python 3.11.2) against the suite's 7 bundled starter MIBs and 108-object loopback UDP responder (`127.0.0.1`):
+Apples-to-apples comparison between the last pre-sprint release (**`v2.3.0`**, 2026-11-22, `trishul-smi 0.5.3` / `trishul-snmp 0.6.2`) and the measured **`v2.5.1`** (`trishul-smi 0.6.0` / `trishul-snmp 0.7.2`, `InProcessMibProvider`, `SnmpClientPool` on 1 shared UDP socket, lazy `.tsmi` loading, debounced WS stats, and SQLite WAL). Both versions were measured back-to-back on the same host (Linux 6.12 x86_64, 2 vCPU, Python 3.11.2) against the suite's 7 bundled starter MIBs and 108-object loopback UDP responder (`127.0.0.1`):
 
-| Workload | Pre-Sprint (v2.3.0) | Current (v2.5.1) | v2.5.1 Throughput | Speedup |
+| Workload | Pre-Sprint (v2.3.0) | Measured (v2.5.1) | v2.5.1 Throughput | Speedup |
 |---|---:|---:|---:|---:|
 | SNMP GET (3 varbinds) | 11.9 ms | **0.23 ms** | 4,348 req/s | **51.9×** |
 | SNMP GETBULK (20 repetitions) | 17.7 ms | **0.66 ms** | 1,511 req/s | **26.7×** |

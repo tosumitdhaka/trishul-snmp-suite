@@ -4,3 +4,4 @@ pytest-asyncio
 coverage
 pytest-cov
 requests
+PyYAML>=6,<7

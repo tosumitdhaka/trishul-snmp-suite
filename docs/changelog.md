@@ -2,12 +2,8 @@
 
 All notable changes to Trishul SNMP Suite will be documented in this file.
 
-This file intentionally retains historical `1.x` release entries. Those
-sections are release history, not the operator source of truth for the shipped
-`2.5.1` UI or runtime behavior.
-
-The current stable release line is `2.5.1`. The entries below `2.5.1` are
-historical releases retained for release history.
+The latest published stable version is [2.5.2](https://github.com/tosumitdhaka/trishul-snmp-suite/releases/tag/v2.5.2).
+The 2.5.3 candidate below is not a published release. Older entries are historical.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -17,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased] (2.5.3 development)
 
 PR audit updated 2026-12-29. Replace this heading with the actual release date before tagging; this is not a released version.
+
+### Delivery
+- Merging no longer publishes a GHCR image. Only a new, matching stable tag
+  can publish the multi-platform version/`latest` images and a GitHub Release
+  after testing its exact source commit. See [Release Process](release_process.md).
 
 ### Migration
 - WebSocket clients must no longer put session tokens in the URL. Connect to
@@ -40,11 +41,20 @@ PR audit updated 2026-12-29. Replace this heading with the actual release date b
   before exiting 2 (incomplete). A missing marker on a capable image is a
   failed run (exit 1), not a historical exception. Exit 0 means complete.
 
-Reliability, security hardening, and backend performance fixes covering issues #78–#85 and #87.
-
 ### Fixed
 - **Trap Console**: Page and pause state survive refresh, reconnect, deletion and concurrent arrivals. History preserves UTC and microsecond time order; trap deletion requests and confirmations stay bound to the originating operator session across tabs.
 - **Responsive shell and keyboard navigation**: Workspace names remain visible on phones without shrinking touch targets. Compact search is labeled, account actions support arrow keys, and Escape restores focus after closing menus, the drawer or the command palette.
+
+### Deferred
+- Remaining whole-app interactions and acceptance criteria: [UI follow-up backlog](reviews/v2.5.3-follow-up-ui-backlog.md).
+
+---
+
+## [2.5.2] - 2026-12-21
+
+Reliability, security hardening, and backend performance fixes covering issues #78–#85 and #87.
+
+### Fixed
 - **WebSocket Send Serialization (#78)**: Added a per-connection `asyncio.Lock` to `ManagedConnection` in `backend/app/services/realtime.py` and routed `pong` replies in `backend/app/api/routes/ws.py` through `ws_manager.send_text_to(...)` so concurrent broadcasts and direct sends cannot interleave or race.
 - **Failed MIB Upload Rollback (#79)**: `ShellMibMutationService.save_uploaded_mibs()` now tracks created and overwritten paths, deletes newly created files, restores overwritten backups, prunes empty upload directories, and resets source caches when compilation fails.
 - **Cache Generation Guards (#80)**: Added monotonic generation counters to `StateStore.snapshot()` (`backend/app/services/state_store.py`) and `AppSettingsService` (`backend/app/services/app_settings.py`) so concurrent stale reads cannot overwrite fresher committed writes.
@@ -52,7 +62,7 @@ Reliability, security hardening, and backend performance fixes covering issues #
 
 ### Security
 - **SSRF Hardening (#81)**: Unwrapped IPv4-mapped IPv6 addresses in `_is_disallowed_ip()`, added `validate_remote_url()`, and enforced fail-closed DNS resolution (`fail_closed_on_dns_error=True`) before `HttpReader` fetches in `backend/app/services/bundles.py`.
-- **CSV, HTML & WS Token Hardening (#83)**: Neutralized formula-leading CSV cells (`=`, `+`, `-`, `@`, `\t`, `\r`) in both `backend/app/services/mibs_service.py` and `frontend/src/lib/workbench.ts`; escaped `APP_VERSION` with `html.escape()` in the placeholder HTML in `backend/app/main.py`; preferred `Authorization: Bearer` and `Sec-WebSocket-Protocol` headers over query-string tokens in `backend/app/api/routes/ws.py` (URL credentials are no longer supported; see Migration above).
+- **CSV, HTML & WS Token Hardening (#83)**: Neutralized formula-leading CSV cells (`=`, `+`, `-`, `@`, `\t`, `\r`) in both `backend/app/services/mibs_service.py` and `frontend/src/lib/workbench.ts`; escaped `APP_VERSION` with `html.escape()` in the placeholder HTML in `backend/app/main.py`; preferred `Authorization: Bearer` and `Sec-WebSocket-Protocol` headers over query-string tokens in `backend/app/api/routes/ws.py` (2.5.2 retained query fallback; 2.5.3 removes it as described above).
 
 ### Performance
 - **Non-Blocking Event Loop I/O (#84)**: Offloaded trap event persistence (`backend/app/services/runtime.py`), trap delete/clear routes (`backend/app/api/routes/traps.py`), and simulator `os.fsync` disk writes (`backend/app/services/simulator_service.py`) via `asyncio.to_thread`.
@@ -60,7 +70,6 @@ Reliability, security hardening, and backend performance fixes covering issues #
 - **Backend Index, Ranking & Stats Optimizations (#87)**: Cached filtered `(module, type_filter)` OID indexes in `browser_service.py`, added a 5 s TTL cache with `asyncio.to_thread` around `rglob` upload counting in `stats_service.py`, switched `/api/mibs/objects` to `heapq.nsmallest`, and avoided eager `raw_lines` allocation in `walker_service.py`.
 
 ### Deferred
-- Remaining whole-app interactions and acceptance criteria: [UI follow-up backlog](reviews/v2.5.3-follow-up-ui-backlog.md).
 - **Frontend Tree/Walk Virtualization (#86)**: Deferred pending a frontend toolchain environment with installed `node_modules` for typechecking, build, and Vitest verification.
 
 ---

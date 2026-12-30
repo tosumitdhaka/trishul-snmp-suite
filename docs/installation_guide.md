@@ -37,7 +37,7 @@ From a local checkout:
 What it does:
 
 - pulls the published image
-- uses the image produced automatically by GitHub Actions on each push to `main`
+- defaults to the latest published version tag, not the latest commit on `main`; use `up-local` to run an unreleased checkout
 - creates the data volume if needed
 - preserves legacy data volumes for rollback
 - starts the merged application container
@@ -101,7 +101,7 @@ docker compose logs -f app
 docker compose down
 ```
 
-For `2.5.1` release validation, prefer the installer over Compose.
+For release-candidate validation, prefer the installer over Compose.
 
 ## Logs
 
@@ -244,16 +244,16 @@ Restore stops the running container first.
 If you are upgrading from an older `1.x` split or early merged runtime:
 
 1. Take a full backup of your existing Docker volume (`trishul-snmp-data`) before
-   starting `2.5.1`.
+   starting the new version.
 2. Keep the legacy container and volume intact if you need rollback (the pinned
    `1.4.1` installer remains available from the `v1.4.1` git tag).
-3. Install and start `2.5.1` with `./install-trishul-snmp-suite.sh up`, which
+3. Install and start the published version with `./install-trishul-snmp-suite.sh up`, which
    uses the dedicated `trishul-snmp-suite-data` volume.
 4. Re-upload any custom vendor MIB files through `MIB Manager` so they are
    compiled into versioned `trishul-smi` bundles and recorded in SQLite, and
    re-apply any custom simulator OID overrides in `Simulator`.
 
-The installer can preserve or copy old Docker volumes forward, but the `2.5.1`
+The installer can preserve or copy old Docker volumes forward, but the current
 runtime keeps the SQLite-plus-bundles model introduced in `2.0.0` and does not
 automatically convert every old file-based workflow into current SQLite state
 and compiled bundle artifacts. See [Changelog](changelog.md) for version-by-version

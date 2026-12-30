@@ -7,6 +7,11 @@ on:
       - "release/**"
   pull_request:
   workflow_call:
+    inputs:
+      source_sha:
+        description: Immutable release commit from the caller's tag gate
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -18,6 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
 
       - uses: actions/setup-python@v5
@@ -33,6 +39,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt -r backend/requirements-dev.txt
 
+      - name: Exercise release trigger and promotion gates offline
+        run: python -m unittest discover -s scripts/tests -v
+
       - name: Run backend tests and check coverage thresholds
         run: python scripts/check_backend_coverage.py
 
@@ -42,6 +51,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
 
       - uses: actions/setup-node@v4

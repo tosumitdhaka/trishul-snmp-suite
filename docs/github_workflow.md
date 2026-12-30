@@ -6,21 +6,16 @@ shipped release line.
 
 ## CI And Image Publish
 
-The repo ships one GitHub Actions workflow:
+- `ci.yml` runs backend coverage, frontend checks and a frontend build on pull
+  requests and pushes to `main` or `release/**`. None creates a release image.
+- `release.yml` runs only for version tag pushes. A new, matching stable
+  `vX.Y.Z` must pass validation and the same CI on the tagged commit. Then the
+  workflow publishes one amd64/arm64 image as `:X.Y.Z` and `:latest` and
+  creates the GitHub Release. Pushing to `main` does not publish either.
+- GitHub Pages deployment is separate from software releases; its main-branch
+  behavior is unchanged.
 
-- `.github/workflows/ghcr-publish.yml`
-
-That workflow runs automatically on every push to `main`.
-
-Responsibilities:
-
-- build the merged application image from the repo `Dockerfile`
-- publish a multi-architecture manifest for `linux/amd64` and `linux/arm64`
-- push `ghcr.io/<owner>/trishul-snmp-suite:latest`
-- push `ghcr.io/<owner>/trishul-snmp-suite:${APP_VERSION}`
-
-`${APP_VERSION}` is loaded from the repo `.env`, so version bumps must be in
-the tree before pushing the release commit to `main`.
+Follow the [release checklist](release_process.md) before pushing any release tag.
 
 ## ID Rules
 
