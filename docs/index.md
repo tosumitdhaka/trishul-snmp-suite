@@ -1,6 +1,9 @@
 # Documentation
 
-This directory is the canonical documentation set for Trishul SNMP Suite `2.5.1`.
+This is the canonical documentation set for Trishul SNMP Suite. This checkout
+targets `2.5.3`; the published stable release as of 2026-12-30 is `2.5.2`.
+See the [Installation Guide](installation_guide.md) to choose the matching image
+or a local candidate build.
 The shipped operator surface is the React 19 / TypeScript workbench in `frontend/`:
 `Overview`, `Simulator`, `Walk & Parse`, `Traps`, `MIB Browser`,
 `MIB Manager`, and `Settings`.
@@ -30,7 +33,7 @@ status references.
 
 ## Operator And Platform Guides
 
-These topic guides describe the `2.5.1` runtime and operator workflows.
+These topic guides describe the runtime and operator workflows.
 
 - [MIB Manager Guide](mib_manager_guide.md)
 - [MIB Browser Guide](mib_browser_guide.md)
@@ -76,7 +79,7 @@ Post-`2.5.1` follow-up planning is tracked directly in [Roadmap](roadmap.md) and
 [Issue Tracker](issue_tracker.md). No separate follow-up planning directory is
 kept in the live docs tree.
 
-## Typical 2.5.1 Operator Flow
+## Typical Operator Flow
 
 1. Install the suite with the published image or a local build.
 2. Log in with `admin` / `admin123` and rotate credentials in `Settings`.

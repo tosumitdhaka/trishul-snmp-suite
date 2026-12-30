@@ -39,7 +39,7 @@ Test the built-in UDP simulator and walker with no external hardware or UDP port
 
 ```bash
 docker run --rm -d --name trishul-lab -p 127.0.0.1:8980:8000 \
-  ghcr.io/tosumitdhaka/trishul-snmp-suite:2.5.1
+  ghcr.io/tosumitdhaka/trishul-snmp-suite:2.5.2
 ```
 
 Once `http://localhost:8980/api/health` returns `{"status":"ok",...}`:
@@ -66,10 +66,25 @@ curl -LfsS -o install-trishul-snmp-suite.sh \
 The [installer](install-trishul-snmp-suite.sh) defaults to `:latest`, which advances only after a new version tag passes CI, not on a merge to `main`. Pass `--image` to pin a specific tag and `--platform` for `linux/amd64` or `linux/arm64`:
 
 ```bash
-./install-trishul-snmp-suite.sh up --image ghcr.io/tosumitdhaka/trishul-snmp-suite:2.5.1
+./install-trishul-snmp-suite.sh up --image ghcr.io/tosumitdhaka/trishul-snmp-suite:2.5.2
 ./install-trishul-snmp-suite.sh up --platform linux/arm64
 ./install-trishul-snmp-suite.sh up-local  # build and run current checkout
 ```
+
+The published stable version as of 2026-12-30 is `2.5.2`. This checkout targets
+the unreleased `2.5.3`. From this checkout, pin the published version when
+using Compose:
+
+```bash
+APP_VERSION=2.5.2 docker compose up -d
+```
+
+The example assumes no `TRISHUL_IMAGE` override is set. Compose uses
+`APP_VERSION` for both its default image tag and the runtime
+version reported by the app. If you set `TRISHUL_IMAGE` to an explicit
+image (including via `.env`), set `APP_VERSION` to match it. Use the
+candidate's `2.5.3` Compose pin only after its matching GHCR image is
+published; until then use `up-local` for this checkout.
 
 Environment overrides: `TRISHUL_IMAGE`, `DOCKER_PLATFORM`, `TRISHUL_DOCKER_PLATFORM`. See the [Installation Guide](docs/installation_guide.md) for Compose, TLS, PostgreSQL, backups, and upgrades.
 
