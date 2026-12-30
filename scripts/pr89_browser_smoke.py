@@ -76,8 +76,7 @@ async def dashboard(page, token):
         ("Walks Executed", stats["walker"]["walks_executed"]),
     ):
         cell = telemetry.get_by_text(label, exact=True).locator("..")
-        await expect(cell).to_contain_text(f"{value:,}", timeout=60000)
-        assert await cell.locator("div").last.inner_text() == f"{value:,}", label
+        await expect(cell.locator(":scope > div").last).to_have_text(f"{value:,}", timeout=60000)
     return stats
 
 
@@ -149,7 +148,7 @@ async def smoke(page):
     await expect(page.get_by_text("RUNNING", exact=True)).to_be_visible(timeout=60000)
     # Issue the real API walk from this tab, keeping Simulator mounted; live
     # telemetry must append simulated request activity to the terminal.
-    lines = page.get_by_text(re.compile(r"Simulator GET(?:NEXT|BULK|) simulated"))
+    lines = page.get_by_text(re.compile(r"(?:Simulator GET(?:NEXT|BULK)? simulated|Walk activity: \d+ GET(?:NEXT|BULK) requests?)"))
     assert await lines.count() == 0, "Expected clean simulator log"
     await fixture.walk()
     await expect(lines.first).to_be_visible(timeout=60000)
@@ -191,7 +190,8 @@ async def smoke(page):
     await expect(table_row).to_contain_text("127.0.0.1")
     await inspector.click()
     details = page.get_by_role("dialog", name=trap["trap_type"])
-    await expect(details.get_by_text(TRAP_VALUE, exact=False)).to_be_visible()
+    varbinds = details.get_by_role("heading", name=re.compile(r"VarBinds \(\d+\)")).locator("..")
+    await expect(varbinds.get_by_text(TRAP_VALUE, exact=False)).to_be_visible()
     await details.get_by_role("button", name=f"Close {trap['trap_type']}").click()
     print("PASS 5/9: UI-started listener received one real local UDP trap, shown live.", flush=True)
 

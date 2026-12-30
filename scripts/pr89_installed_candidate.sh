@@ -87,7 +87,10 @@ install_candidate up-local --image "$image"
 candidate_id=$(docker image inspect -f '{{.Id}}' "$image")
 check_runtime
 echo "PASS up-local (running candidate $candidate_id)"
-python scripts/pr89_browser_smoke.py
+# A UI failure must fail the job. Still exercise the independent pull and
+# migration gates on fresh volumes, so they can report their own results.
+browser_status=0
+python scripts/pr89_browser_smoke.py || browser_status=$?
 docker rm -f "$app" >/dev/null
 snapshot "$target" local-install
 docker volume rm "$target" >/dev/null
@@ -132,3 +135,4 @@ legacy_unchanged
 volume_sh "$target" ro 'test "$(cat /probe/fixture-v1/nested/sample)" = changed; test "$(cat /probe/unique-target)" = target-only; test ! -e /probe/fixture-v1/.state'
 echo 'PASS nonempty target preserved; legacy was not merged or modified'
 [[ -z $(git status --porcelain) ]]
+exit "$browser_status"
