@@ -273,15 +273,24 @@ If you are upgrading from an older `1.x` split or early merged runtime:
 
 1. Take a full backup of your existing Docker volume (`trishul-snmp-data`) before
    starting the new version.
-2. Keep the legacy container and volume intact if you need rollback (the pinned
-   `1.4.1` installer remains available from the `v1.4.1` git tag).
+2. Record the running image, ports, and settings before upgrading. The installer
+   stops and removes the named legacy containers; it preserves the legacy
+   volume. For rollback, recreate the old runtime with its saved configuration
+   and original volume or verified backup. The pinned `1.4.1` installer remains
+   available from the `v1.4.1` git tag.
 3. Install and start the published version with `./install-trishul-snmp-suite.sh up`, which
    uses the dedicated `trishul-snmp-suite-data` volume.
 4. Re-upload any custom vendor MIB files through `MIB Manager` so they are
    compiled into versioned `trishul-smi` bundles and recorded in SQLite, and
    re-apply any custom simulator OID overrides in `Simulator`.
 
-The installer can preserve or copy old Docker volumes forward, but the current
+When `trishul-snmp-suite-data` is empty, the installer copies the contents of
+`trishul-snmp-data` into it, then assigns the target files to UID/GID 10001.
+The old volume is mounted read-only for the copy. If the target already
+contains anything (including a hidden file), migration skips the copy entirely;
+it neither replaces nor merges files. Use `--no-migrate` to skip the copy.
+
+The installer preserves files rather than converting their formats. The current
 runtime keeps the SQLite-plus-bundles model introduced in `2.0.0` and does not
 automatically convert every old file-based workflow into current SQLite state
 and compiled bundle artifacts. See [Changelog](changelog.md) for version-by-version

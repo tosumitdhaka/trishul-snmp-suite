@@ -154,6 +154,21 @@ class Policy(unittest.TestCase):
                 self.assertNotEqual(self.call(env,publish=True)[0],0)
                 self.assertNotIn('["skopeo", "copy"',self.trace.read_text())
 
+    def test_pr89_installed_smoke_isolated_from_publication(self):
+        preflight = yaml.load((ROOT/".github/workflows/pr89-preflight.yml").read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(preflight["on"], {"pull_request": {"branches": ["main"], "types": ["synchronize", "reopened"]}})
+        self.assertEqual(preflight["permissions"], {"contents": "read"})
+        self.assertEqual(set(preflight["jobs"]), {"candidate"})
+        job = preflight["jobs"]["candidate"]
+        for condition in ("github.event.number == 89",
+                          "github.event.pull_request.head.repo.full_name == github.repository",
+                          "github.head_ref == 'fix/ui-audit-v2.5.3'",
+                          "github.repository == 'tosumitdhaka/trishul-snmp-suite'"):
+            self.assertIn(condition, job["if"])
+        self.assertEqual(job["steps"][0]["with"]["ref"], "${{ github.event.pull_request.head.sha }}")
+        self.assertEqual(job["steps"][0]["with"]["persist-credentials"], "false")
+        self.assertNotIn("secrets.", str(preflight))
+
     def test_workflow_event_matrix_permissions_and_red_ci_gate(self):
         folder=ROOT/".github/workflows"
         flows={p.name:yaml.load(p.read_text(),Loader=yaml.BaseLoader) for p in folder.glob("*.y*ml")}

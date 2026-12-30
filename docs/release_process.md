@@ -100,7 +100,13 @@ On disposable Docker hosts/volumes, with a backup of any data under test:
    version-specific changelog against what is and is not converted.
 
 Do not tag if any smoke, installer or volume check is failing or unverified.
-Keep evidence with the candidate SHA.
+Keep evidence with the candidate SHA. For PR #89 only, the read-only
+[installed candidate preflight](../.github/workflows/pr89-preflight.yml)
+exercises the nine rows using a real browser, loopback UDP, SQLite, both
+installer paths, and disposable volumes. Its job log records the exact SHA and
+tree. This is automated evidence, not human operator sign-off. It does not
+run on ordinary main pushes or create a published artifact. A future tag
+requires a separate decision and verification of its exact candidate.
 
 ## 7. Intentionally push one new version tag
 

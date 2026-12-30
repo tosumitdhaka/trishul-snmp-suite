@@ -1,0 +1,32 @@
+name: PR 89 candidate preflight
+on:
+  pull_request:
+    branches: [main]
+    types: [synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  candidate:
+    if: >-
+      github.repository == 'tosumitdhaka/trishul-snmp-suite' &&
+      github.event.number == 89 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'fix/ui-audit-v2.5.3'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CANDIDATE: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Set up test browser (not part of the candidate image)
+        run: |
+          python -m pip install playwright==1.55.0
+          python -m playwright install --with-deps chromium
+      - name: Exercise installed candidate, browser, private pull, and volume migration
+        run: bash scripts/pr89_installed_candidate.sh

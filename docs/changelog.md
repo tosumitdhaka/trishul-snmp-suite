@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased] (2.5.3 development)
 
-PR audit updated 2026-12-29. Replace this heading with the actual release date before tagging; this is not a released version.
+Planned release notes. Record a release date only when a release is actually cut.
 
 ### Delivery
 - Merging no longer publishes a GHCR image. Only a new, matching stable tag
@@ -20,6 +20,11 @@ PR audit updated 2026-12-29. Replace this heading with the actual release date b
   after testing its exact source commit. See [Release Process](release_process.md).
 
 ### Migration
+- For upgrades from 1.x, the installer copies a legacy volume only into an
+  empty target; it does not merge into an existing target or convert old files
+  into the current SQLite/bundle format. The old volume is retained, but the
+  named legacy containers are removed. Back up the volume and save runtime
+  configuration first. [Upgrade instructions](installation_guide.md#upgrade-from-1x).
 - WebSocket clients must no longer put session tokens in the URL. Connect to
   `/api/ws` using an `Authorization: Bearer` header (native clients), or offer
   `['trishul-auth', token]` as browser WebSocket protocols. The server selects
