@@ -140,8 +140,11 @@ For release-facing backend changes, also run:
 
 ## Compose Path
 
-`docker compose up -d` exists as a convenience path, but the canonical operator
-and release workflow is `install-trishul-snmp-suite.sh`.
+The [Installation Guide](installation_guide.md#docker-compose-path) explains
+how to pair Compose's published image tag with its runtime version. The defaults
+follow the source version, which may not be published yet. Use
+`./install-trishul-snmp-suite.sh up-local` to build and run the current checkout;
+the installer is the canonical operator and release-validation path.
 
 ## Related Docs
 

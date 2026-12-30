@@ -1,7 +1,9 @@
 # Installation Guide
 
-This guide covers the supported `2.5.1` installation paths for Trishul SNMP
-Suite.
+This guide covers the published stable `2.5.2` (as of 2026-12-30) and
+the `2.5.3` release candidate in this checkout. A merge does not publish the
+candidate; use the published image or build locally until the new version tag
+has completed its release workflow.
 
 ## What Gets Installed
 
@@ -37,7 +39,7 @@ From a local checkout:
 What it does:
 
 - pulls the published image
-- uses the image produced automatically by GitHub Actions on each push to `main`
+- defaults to the latest published version tag, not the latest commit on `main`; use `up-local` to run an unreleased checkout
 - creates the data volume if needed
 - preserves legacy data volumes for rollback
 - starts the merged application container
@@ -52,14 +54,17 @@ The current installer also accepts explicit platform and image overrides:
 
 ```bash
 ./install-trishul-snmp-suite.sh up --platform linux/arm64
-./install-trishul-snmp-suite.sh up --image ghcr.io/tosumitdhaka/trishul-snmp-suite:latest
+./install-trishul-snmp-suite.sh up --image ghcr.io/tosumitdhaka/trishul-snmp-suite:2.5.2
 ./install-trishul-snmp-suite.sh up-local --platform linux/amd64 --image trishul-snmp-suite-local:test
 ```
 
 Notes:
 
 - `--platform` tells Docker which manifest to pull, build, or run for the selected image
-- `--image` overrides the published image reference or the local build tag
+- `--image` overrides the published image reference or the local build tag.
+  With the installer, the image supplies its own app version unless a local
+  `.env` overrides `APP_VERSION`. Omit that variable from `.env`, or set it
+  to the exact version in the image you intend to run.
 - if `APP_PORT` or `BACKEND_PORT` are omitted on restart, the installer reuses the currently deployed host ports before falling back to `.env`
 
 Environment variable equivalents are also supported:
@@ -93,15 +98,38 @@ Useful companion commands:
 
 ## Docker Compose Path
 
-The repo still ships a Compose file for convenience:
+Compose's default tag in this checkout follows the **source version**, not the
+last published image. While `2.5.3` is unpublished, select the existing
+stable image explicitly:
 
 ```bash
-docker compose up -d
+APP_VERSION=2.5.2 docker compose up -d
 docker compose logs -f app
 docker compose down
 ```
 
-For `2.5.1` release validation, prefer the installer over Compose.
+This assumes no `TRISHUL_IMAGE` override in your environment or `.env`.
+If overriding the image, pin **both** values together:
+
+```bash
+APP_VERSION=2.5.2 TRISHUL_IMAGE=ghcr.io/tosumitdhaka/trishul-snmp-suite:2.5.2 docker compose up -d
+```
+
+`TRISHUL_IMAGE` alone changes only the image; Compose separately passes
+`APP_VERSION` into the container, so mismatched values would mislabel the app.
+Use `./install-trishul-snmp-suite.sh up-local` for the candidate before
+publication. Alternatively build a candidate image locally and select both
+matching values (on a disposable release-validation host):
+
+```bash
+docker build -t trishul-snmp-suite-local:2.5.3 .
+APP_VERSION=2.5.3 TRISHUL_IMAGE=trishul-snmp-suite-local:2.5.3 docker compose up -d
+```
+
+Only **after** a successful matching version-tag release has published the
+candidate would `APP_VERSION=2.5.3 docker compose up -d` select its public image
+(with no image override). Check the image's published tag before changing the
+pin. For candidate release validation, prefer the installer over Compose.
 
 ## Logs
 
@@ -244,16 +272,25 @@ Restore stops the running container first.
 If you are upgrading from an older `1.x` split or early merged runtime:
 
 1. Take a full backup of your existing Docker volume (`trishul-snmp-data`) before
-   starting `2.5.1`.
-2. Keep the legacy container and volume intact if you need rollback (the pinned
-   `1.4.1` installer remains available from the `v1.4.1` git tag).
-3. Install and start `2.5.1` with `./install-trishul-snmp-suite.sh up`, which
+   starting the new version.
+2. Record the running image, ports, and settings before upgrading. The installer
+   stops and removes the named legacy containers; it preserves the legacy
+   volume. For rollback, recreate the old runtime with its saved configuration
+   and original volume or verified backup. The pinned `1.4.1` installer remains
+   available from the `v1.4.1` git tag.
+3. Install and start the published version with `./install-trishul-snmp-suite.sh up`, which
    uses the dedicated `trishul-snmp-suite-data` volume.
 4. Re-upload any custom vendor MIB files through `MIB Manager` so they are
    compiled into versioned `trishul-smi` bundles and recorded in SQLite, and
    re-apply any custom simulator OID overrides in `Simulator`.
 
-The installer can preserve or copy old Docker volumes forward, but the `2.5.1`
+When `trishul-snmp-suite-data` is empty, the installer copies the contents of
+`trishul-snmp-data` into it, then assigns the target files to UID/GID 10001.
+The old volume is mounted read-only for the copy. If the target already
+contains anything (including a hidden file), migration skips the copy entirely;
+it neither replaces nor merges files. Use `--no-migrate` to skip the copy.
+
+The installer preserves files rather than converting their formats. The current
 runtime keeps the SQLite-plus-bundles model introduced in `2.0.0` and does not
 automatically convert every old file-based workflow into current SQLite state
 and compiled bundle artifacts. See [Changelog](changelog.md) for version-by-version

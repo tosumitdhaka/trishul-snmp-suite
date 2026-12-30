@@ -11,11 +11,15 @@ import {
   normalizeApiBase,
   resetApiBases,
   snmpUrl,
+  setStoredSession,
+  clearStoredSession,
 } from './api';
 
 describe('API base path configuration', () => {
   afterEach(() => {
     resetApiBases();
+    clearStoredSession();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -152,5 +156,41 @@ describe('API base path configuration', () => {
       expect.objectContaining({ method: 'POST' })
     );
     expect(result.filename).toBe('mibs.zip');
+  });
+
+  it.each([
+    ['text/html', '<!doctype html><html>SPA</html>'],
+    ['application/json', '<html>mislabeled</html>'],
+    ['application/json', '{"detail":"not an export"}'],
+  ])('rejects a 200 trap export with invalid content (%s)', async (type, body) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, {
+      headers: {'Content-Type': type},
+    })));
+    await expect(api.exportReceivedTraps()).rejects.toThrow(/JSON trap export/);
+  });
+
+  it('downloads an authenticated JSON array unchanged', async () => {
+    setStoredSession('fixture-only', 'admin');
+    const body = '[{"id":12}]';
+    const fetchMock = vi.fn().mockResolvedValue(new Response(body, {
+      headers: {'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': 'attachment; filename="received-traps.json"'},
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await api.exportReceivedTraps();
+    // Node 22 returns a native Blob; older jsdom bundles may return one
+    // without text(). Use the reader belonging to the actual Blob.
+    const contents = typeof result.blob.text === 'function'
+      ? await result.blob.text()
+      : await new Promise(resolve => {
+          const read = new FileReader();
+          read.onload = () => resolve(read.result);
+          read.readAsText(result.blob);
+        });
+    expect(contents).toBe(body);
+    expect(result.filename).toBe('received-traps.json');
+    expect(fetchMock).toHaveBeenCalledWith('/api/traps/export', expect.objectContaining({
+      method: 'GET',
+      headers: expect.objectContaining({ Authorization: 'Bearer fixture-only' }),
+    }));
   });
 });

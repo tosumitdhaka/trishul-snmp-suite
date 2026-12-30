@@ -10,7 +10,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from sqlalchemy import text
@@ -31,6 +31,10 @@ from app.services.runtime import shutdown_runtime_service
 
 class SPAStaticFiles(StaticFiles):
     async def get_response(self, path: str, scope):  # type: ignore[override]
+        # Registered API routes are dispatched before this root mount. Never
+        # turn an unmatched API request into a successful SPA HTML response.
+        if path == "api" or path.startswith("api/"):
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
         try:
             response = await super().get_response(path, scope)
         except StarletteHTTPException as exc:

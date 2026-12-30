@@ -320,10 +320,22 @@ def juniper_source_files(directory: Path) -> list[Path]:
     )
 
 
+def require_realtime_marker(websocket) -> None:
+    if websocket.subprotocol != "trishul-auth":
+        # Do not include the offered/returned protocols: they may carry credentials.
+        raise RuntimeError("release did not select the trishul-auth WebSocket marker")
+
+
 async def measure_ws_handshake(base_url: str, token: str) -> dict[str, Any]:
-    ws_url = base_url.replace("http://", "ws://").replace("https://", "wss://") + f"/api/ws?token={token}"
+    ws_url = base_url.replace("http://", "ws://").replace("https://", "wss://") + "/api/ws"
     started = time.perf_counter()
-    async with websockets.connect(ws_url, open_timeout=10, max_size=10_000_000) as websocket:
+    async with websockets.connect(
+        ws_url,
+        subprotocols=["trishul-auth", token],
+        open_timeout=10,
+        max_size=10_000_000,
+    ) as websocket:
+        require_realtime_marker(websocket)
         raw = await asyncio.wait_for(websocket.recv(), timeout=10)
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         message = json.loads(raw)
@@ -340,8 +352,14 @@ async def measure_ws_trap_delivery(
     send_trap: Callable[[], dict[str, Any]],
     timeout_s: float = 15.0,
 ) -> dict[str, Any]:
-    ws_url = base_url.replace("http://", "ws://").replace("https://", "wss://") + f"/api/ws?token={token}"
-    async with websockets.connect(ws_url, open_timeout=10, max_size=10_000_000) as websocket:
+    ws_url = base_url.replace("http://", "ws://").replace("https://", "wss://") + "/api/ws"
+    async with websockets.connect(
+        ws_url,
+        subprotocols=["trishul-auth", token],
+        open_timeout=10,
+        max_size=10_000_000,
+    ) as websocket:
+        require_realtime_marker(websocket)
         first = json.loads(await asyncio.wait_for(websocket.recv(), timeout=10))
         started = time.perf_counter()
         send_result = await asyncio.to_thread(send_trap)
@@ -360,6 +378,14 @@ async def measure_ws_trap_delivery(
                     "send_response": send_result["response"],
                 }
         raise RuntimeError("Timed out waiting for trap message over websocket.")
+
+
+def realtime_capability(meta: dict[str, Any], image: str) -> str | None:
+    # Prefer observed metadata; an override may point to a newer image.
+    version = str(meta.get("version") or image.rsplit(":", 1)[-1]).removeprefix("v")
+    if version in {"1.4.1", "2.0.0"}:
+        return f"{version} lacks the WebSocket authentication protocol used by this benchmark"
+    return None
 
 
 def benchmark_release(spec: ReleaseSpec, juniper_files: list[Path]) -> dict[str, Any]:
@@ -426,7 +452,13 @@ def benchmark_release(spec: ReleaseSpec, juniper_files: list[Path]) -> dict[str,
             "username": login_payloads[-1].get("username"),
         }
 
-        result["websocket"] = asyncio.run(measure_ws_handshake(spec.base_url, token))
+        unsupported = realtime_capability(meta, spec.image)
+        if not unsupported:
+            # Unexpected negotiation failure on an image not explicitly known
+            # to be historical is a failed comparison, not missing capability.
+            result["websocket"] = asyncio.run(measure_ws_handshake(spec.base_url, token))
+        if unsupported:
+            result["websocket"] = {"status": "unsupported", "reason": unsupported}
 
         stats_timings, stats_payloads = time_request(
             session,
@@ -504,13 +536,15 @@ def benchmark_release(spec: ReleaseSpec, juniper_files: list[Path]) -> dict[str,
         before_traps.raise_for_status()
         before_count = count_trap_events(before_traps.json())
 
-        trap_flow = asyncio.run(
-            measure_ws_trap_delivery(
-                base_url=spec.base_url,
-                token=token,
-                send_trap=send_trap,
-            )
-        )
+        if not unsupported:
+            trap_flow = asyncio.run(measure_ws_trap_delivery(
+                base_url=spec.base_url, token=token, send_trap=send_trap,
+            ))
+        if unsupported:
+            # Negotiation is checked before sending, so this is the only send.
+            sent = send_trap()
+            trap_flow = {"send_ms": sent["send_ms"], "send_response": sent["response"],
+                         "ws_status": "unsupported", "ws_reason": unsupported}
         after_deadline = time.perf_counter() + 15.0
         poll_visibility_ms: float | None = None
         while time.perf_counter() < after_deadline:
@@ -569,8 +603,10 @@ def benchmark_release(spec: ReleaseSpec, juniper_files: list[Path]) -> dict[str,
         after_status.raise_for_status()
         result["mibs_after"] = after_status.json()
 
+        result["status"] = "incomplete" if unsupported else "complete"
         return result
     except Exception as exc:
+        result["status"] = "failed"
         result["error"] = str(exc)
         if container_started:
             result["container_logs_tail"] = docker_logs(spec.container_name)
@@ -682,6 +718,13 @@ def build_report_markdown(report: dict[str, Any]) -> str:
         "- Raw benchmark JSON is stored next to this report for auditability.",
         "",
     ]
+    for name, live in (("Old line", old_live), ("2.0.0", new_live)):
+        status = live.get("status", "unknown")
+        reason = (live.get("websocket") or {}).get("reason")
+        detail = f"; WS handshake and WS delivery not measured: {reason}" if reason else ""
+        if not detail and (live.get("trap") or {}).get("ws_reason"):
+            detail = f"; WS delivery not measured: {live['trap']['ws_reason']}"
+        lines.append(f"- {name}: **{status}**{detail}.")
     return "\n".join(lines)
 
 
@@ -772,7 +815,10 @@ def main() -> int:
 
     print(json_path)
     print(md_path)
-    return 0
+    statuses = {live.get("status") for live in report["live"].values()}
+    if "failed" in statuses:
+        return 1
+    return 0 if statuses == {"complete"} else 2
 
 
 if __name__ == "__main__":

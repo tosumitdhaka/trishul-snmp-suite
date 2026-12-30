@@ -24,7 +24,7 @@ The preferred visual direction is a **light-first network operations console**, 
 | FastAPI uses an SPA-style fallback on the root static mount | `backend/app/main.py` |
 | Login creates a session token; authenticated REST uses `X-Auth-Token` | `backend/app/api/routes/settings.py`, `frontend/js/app.js` |
 | Legacy token is stored in tab-scoped `sessionStorage` as `snmp_token` | `frontend/js/app.js` |
-| WebSocket URL is `/api/ws?token=<token>`; client pings and receives typed events | `frontend/js/modules/ws-client.js`, `backend/app/api/routes/ws.py` |
+| WebSocket URL is `/api/ws` (auth via `Sec-WebSocket-Protocol: trishul-auth, <token>` or `Authorization: Bearer <token>`); client pings and receives typed events | `frontend/src/context/WorkbenchContext.tsx`, `backend/app/api/routes/ws.py` |
 | Existing UI has seven workspaces and hash-based navigation | `frontend/index.html`, `docs/workspaces.md` |
 | Docker currently builds and packages exactly one frontend distribution | `Dockerfile` |
 

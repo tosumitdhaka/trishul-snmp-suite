@@ -49,7 +49,11 @@ def test_asgi_auth_websocket_lifecycle_and_origin_enforcement(isolated_db, monke
 
     with TestClient(app) as client:
         # Invalid WS token receives explicit 4001 close code (accept-before-close).
-        with client.websocket_connect("/api/ws?token=invalid-token") as ws:
+        with client.websocket_connect(
+            "/api/ws",
+            subprotocols=["trishul-auth", "invalid-token"],
+        ) as ws:
+            assert ws.accepted_subprotocol == "trishul-auth"
             with pytest.raises(WebSocketDisconnect) as excinfo:
                 ws.receive_text()
             assert excinfo.value.code == 4001
@@ -57,7 +61,8 @@ def test_asgi_auth_websocket_lifecycle_and_origin_enforcement(isolated_db, monke
         # Disallowed Origin is rejected with 1008.
         with pytest.raises(WebSocketDisconnect) as origin_exc:
             with client.websocket_connect(
-                "/api/ws?token=invalid-token",
+                "/api/ws",
+                subprotocols=["trishul-auth", "invalid-token"],
                 headers={"origin": "https://attacker.example"},
             ):
                 pass
@@ -72,11 +77,22 @@ def test_asgi_auth_websocket_lifecycle_and_origin_enforcement(isolated_db, monke
         token = login_resp.json()["token"]
         assert len(token) >= 40
 
-        # Valid WS connection receives initial full_state and answers ping with pong.
+        # Query-string ?token= fallback is rejected with 4001.
         with client.websocket_connect(
             f"/api/ws?token={token}",
             headers={"origin": "http://localhost:8000"},
         ) as ws:
+            with pytest.raises(WebSocketDisconnect) as query_exc:
+                ws.receive_text()
+            assert query_exc.value.code == 4001
+
+        # Valid WS connection via Sec-WebSocket-Protocol receives initial full_state and answers ping with pong.
+        with client.websocket_connect(
+            "/api/ws",
+            subprotocols=["trishul-auth", token],
+            headers={"origin": "http://localhost:8000"},
+        ) as ws:
+            assert ws.accepted_subprotocol == "trishul-auth"
             initial = ws.receive_json()
             assert initial["type"] == "full_state"
             ws.send_text("ping")
@@ -131,3 +147,48 @@ def test_asgi_auth_websocket_lifecycle_and_origin_enforcement(isolated_db, monke
             headers={"X-Auth-Token": token},
         )
         assert check_resp.status_code == 401
+
+
+def test_trap_export_serves_authenticated_json_snapshot(isolated_db):
+    from app.main import create_app
+    from app.services.history import EventHistoryService
+
+    history = EventHistoryService(isolated_db["settings"])
+    for direction in ("received", "sent"):
+        history.record_event(direction=direction, pdu_type="trap", community="fixture-only", event={})
+    with TestClient(create_app()) as client:
+        assert client.get("/api/traps/export").status_code == 401
+        token = client.post("/api/settings/login", json={"username": "admin", "password": "admin123"}).json()["token"]
+        headers = {"X-Auth-Token": token}
+        export = client.get("/api/traps/export", headers=headers)
+        assert export.status_code == 200
+        assert export.headers["cache-control"] == "no-store"
+        rows = export.json()
+        assert len(rows) == 1
+        assert rows == client.get("/api/traps", headers=headers).json()["data"]
+        assert "fixture-only" not in export.text
+
+
+def test_trap_window_and_guarded_delete_on_reused_sqlite_id(isolated_db):
+    from datetime import datetime
+    from app.main import create_app
+    from app.services.history import EventHistoryService
+
+    history = EventHistoryService(isolated_db["settings"])
+    def record(us):
+        return history.record_event(direction="received", pdu_type="trap", event={},
+                                    recorded_at=datetime(2026, 12, 1, 12, 30, 0, us))
+    original = record(101)
+    with TestClient(create_app()) as client:
+        token = client.post("/api/settings/login", json={"username": "admin", "password": "admin123"}).json()["token"]
+        headers = {"X-Auth-Token": token}
+        def remove(event):
+            return client.delete(f"/api/traps/{event['event_id']}", params={"expected_at": event["recorded_at"]},
+                                 headers=headers)
+        assert remove(original).status_code == 200
+        replacement = record(102)
+        assert replacement["event_id"] == original["event_id"]
+        assert remove(original).status_code == 409
+        assert client.get("/api/traps?limit=250", headers=headers).json()["data"][0]["timestamp"] == replacement["recorded_at"]
+        assert client.get("/api/traps?limit=251", headers=headers).status_code == 422
+        assert remove(replacement).status_code == 200

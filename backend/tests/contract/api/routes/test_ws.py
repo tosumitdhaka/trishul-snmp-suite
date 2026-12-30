@@ -36,7 +36,7 @@ def test_websocket_endpoint_pushes_full_state_and_answers_ping(monkeypatch):
 
     class DummyWebSocket:
         def __init__(self) -> None:
-            self.query_params = {"token": "demo-token"}
+            self.headers = {"authorization": "Bearer demo-token"}
             self.sent_text: list[str] = []
             self.receive_calls = 0
 
@@ -90,7 +90,7 @@ def test_websocket_endpoint_rejects_invalid_token(monkeypatch):
 
     class DummyWebSocket:
         def __init__(self) -> None:
-            self.query_params = {"token": "invalid-token"}
+            self.headers = {"authorization": "Bearer invalid-token"}
             self.accepted = False
             self.closed: list[tuple[int, str]] = []
 
@@ -114,8 +114,7 @@ def test_websocket_endpoint_rejects_disallowed_origin(monkeypatch):
 
     class DummyWebSocket:
         def __init__(self) -> None:
-            self.query_params = {"token": "demo-token"}
-            self.headers = {"origin": "https://evil.example", "host": "localhost:8000"}
+            self.headers = {"authorization": "Bearer demo-token", "origin": "https://evil.example", "host": "localhost:8000"}
             self.closed: list[tuple[int, str]] = []
 
         async def close(self, code: int, reason: str = "") -> None:
@@ -161,7 +160,7 @@ def test_websocket_endpoint_disconnects_when_token_expires_after_connect(monkeyp
 
     class DummyWebSocket:
         def __init__(self) -> None:
-            self.query_params = {"token": "demo-token"}
+            self.headers = {"authorization": "Bearer demo-token"}
             self.closed: list[tuple[int, str]] = []
             self.sent_text: list[str] = []
 
@@ -219,7 +218,7 @@ def test_websocket_endpoint_disconnects_cleanly_on_websocket_close(monkeypatch):
 
     class DummyWebSocket:
         def __init__(self) -> None:
-            self.query_params = {"token": "demo-token"}
+            self.headers = {"authorization": "Bearer demo-token"}
 
         async def receive_text(self) -> str:
             raise WebSocketDisconnect(code=1000)
@@ -265,7 +264,7 @@ def test_websocket_endpoint_logs_unexpected_errors_and_disconnects(monkeypatch):
 
     class DummyWebSocket:
         def __init__(self) -> None:
-            self.query_params = {"token": "demo-token"}
+            self.headers = {"authorization": "Bearer demo-token"}
 
         async def receive_text(self) -> str:
             raise RuntimeError("broken socket")

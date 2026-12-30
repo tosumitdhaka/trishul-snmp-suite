@@ -75,7 +75,7 @@ def test_trap_routes_delegate_to_service_layer_and_manage_history(isolated_db, m
         captured["clear_runtime"] = runtime_service
         return {"status": "cleared"}
 
-    def fake_delete_event(*, history_service, event_id, runtime_service=None):
+    def fake_delete_event(*, history_service, event_id, runtime_service=None, expected_at=None):
         captured["delete"] = (history_service, event_id)
         captured["delete_runtime"] = runtime_service
         return {"status": "deleted", "id": event_id}
@@ -389,10 +389,10 @@ def test_list_traps_declares_bounded_pagination_contract(isolated_db, monkeypatc
     offset = signature.parameters["offset"].default
 
     # Bounds are enforced by FastAPI's Query validation at the HTTP layer
-    # (RCV-05): cap at 200, no negative offsets.
+    # (RCV-05): allow one full 250-row live window, no negative offsets.
     assert limit.default == 100
     assert any(isinstance(m, Ge) and m.ge == 1 for m in limit.metadata)
-    assert any(isinstance(m, Le) and m.le == 200 for m in limit.metadata)
+    assert any(isinstance(m, Le) and m.le == 250 for m in limit.metadata)
     assert offset.default == 0
     assert any(isinstance(m, Ge) and m.ge == 0 for m in offset.metadata)
 

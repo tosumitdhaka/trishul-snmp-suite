@@ -64,10 +64,7 @@ const CommandPaletteDialogContent: React.FC = () => {
   const listboxId = useId();
   const baseId = useId();
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => inputRef.current?.focus(), 20);
-    return () => window.clearTimeout(timer);
-  }, []);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   // Debounced live MIB search when query >= 2 chars (supports numeric OIDs and symbols)
   useEffect(() => {
@@ -348,6 +345,17 @@ const CommandPaletteDialogContent: React.FC = () => {
 
   return (
     <Dialog.Content
+      onOpenAutoFocus={(event) => {
+        previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        event.preventDefault();
+        inputRef.current?.focus();
+      }}
+      onCloseAutoFocus={(event) => {
+        event.preventDefault();
+        const target = previousFocusRef.current;
+        if (target?.isConnected) target.focus();
+        else document.getElementById('main-content')?.focus();
+      }}
       onKeyDown={handleSearchKeyDown}
       className="fixed left-1/2 top-[12vh] -translate-x-1/2 z-[65] w-[calc(100%-2rem)] max-w-xl rounded-xl bg-[var(--tui-bg-surface)] border border-[var(--tui-border-default)] shadow-2xl overflow-hidden"
     >
@@ -370,7 +378,7 @@ const CommandPaletteDialogContent: React.FC = () => {
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Jump to workspace, run an action, or search MIB OIDs (e.g. sysDescr, 1.3.6.1)..."
           aria-label="Command palette search"
-          className="flex-1 bg-transparent px-1 py-0.5 rounded text-sm text-[var(--tui-ink-primary)] placeholder:text-[var(--tui-ink-soft)]"
+          className="min-w-0 flex-1 bg-transparent px-1 py-0.5 rounded text-sm text-[var(--tui-ink-primary)] placeholder:text-[var(--tui-ink-soft)]"
         />
         <kbd className="px-1.5 py-0.5 text-[10px] font-mono rounded border border-[var(--tui-border-default)] text-[var(--tui-ink-muted)]">
           ESC
@@ -381,7 +389,7 @@ const CommandPaletteDialogContent: React.FC = () => {
         id={listboxId}
         role="listbox"
         aria-label="Command palette results"
-        className="max-h-[380px] overflow-y-auto py-2"
+        className="max-h-[min(380px,60vh)] overflow-y-auto py-2"
       >
         {groups.length === 0 ? (
           <div className="py-10 text-center text-xs text-[var(--tui-ink-muted)]">
@@ -414,21 +422,21 @@ const CommandPaletteDialogContent: React.FC = () => {
                       aria-selected={active}
                       onMouseEnter={() => setSelectedIndex(globalIndex)}
                       onClick={action.run}
-                      className={`w-full flex items-center justify-between gap-3 px-4 py-2 text-left text-xs transition-colors cursor-pointer ${
+                      className={`w-full flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-3 gap-y-1 px-4 py-2 text-left text-xs transition-colors cursor-pointer ${
                         active
                           ? 'bg-[var(--tui-brand-soft)] text-[var(--tui-ink-primary)]'
                           : 'text-[var(--tui-ink-secondary)] hover:bg-[var(--tui-bg-hover)]'
                       }`}
                     >
-                      <span className="flex items-center gap-2.5 min-w-0">
+                      <span className="flex items-center gap-2.5 min-w-0 flex-1">
                         <span className="text-[var(--tui-ink-muted)] shrink-0">{action.icon}</span>
                         <span className="font-medium text-[var(--tui-ink-primary)] truncate">
                           {action.label}
                         </span>
                       </span>
-                      <span className="flex items-center gap-2 shrink-0 max-w-[280px]">
+                      <span className="flex items-center gap-2 min-w-0 max-w-full basis-full pl-[26px] sm:pl-0 sm:basis-auto sm:max-w-[280px]">
                         {action.hint && (
-                          <span className="font-mono text-[11px] text-[var(--tui-ink-muted)] truncate">
+                          <span className="min-w-0 font-mono text-[11px] text-[var(--tui-ink-muted)] truncate">
                             {action.hint}
                           </span>
                         )}
@@ -457,7 +465,7 @@ const CommandPaletteDialogContent: React.FC = () => {
         )}
       </div>
 
-      <div className="px-4 py-2 border-t border-[var(--tui-border-default)] bg-[var(--tui-bg-subtle)] flex items-center justify-between gap-2 text-[11px] text-[var(--tui-ink-muted)]">
+      <div className="px-4 py-2 border-t border-[var(--tui-border-default)] bg-[var(--tui-bg-subtle)] flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[11px] text-[var(--tui-ink-muted)]">
         <span>OIDs: ↵ Walk · ⇧↵ MIB Browser · Notifications: ↵ Traps</span>
         <span className="font-mono shrink-0">↑↓ Navigate · ↵ Select</span>
       </div>

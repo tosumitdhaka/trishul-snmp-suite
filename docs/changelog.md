@@ -2,19 +2,60 @@
 
 All notable changes to Trishul SNMP Suite will be documented in this file.
 
-This file intentionally retains historical `1.x` release entries. Those
-sections are release history, not the operator source of truth for the shipped
-`2.5.1` UI or runtime behavior.
-
-The current stable release line is `2.5.1`. The entries below `2.5.1` are
-historical releases retained for release history.
+The latest published stable version is [2.5.2](https://github.com/tosumitdhaka/trishul-snmp-suite/releases/tag/v2.5.2).
+The 2.5.3 candidate below is not a published release. Older entries are historical.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [Unreleased]
+## [Unreleased] (2.5.3 development)
+
+Planned release notes. Record a release date only when a release is actually cut.
+
+### Delivery
+- Merging no longer publishes a GHCR image. Only a new, matching stable tag
+  can publish the multi-platform version/`latest` images and a GitHub Release
+  after testing its exact source commit. See [Release Process](release_process.md).
+
+### Migration
+- For upgrades from 1.x, the installer copies a legacy volume only into an
+  empty target; it does not merge into an existing target or convert old files
+  into the current SQLite/bundle format. The old volume is retained, but the
+  named legacy containers are removed. Back up the volume and save runtime
+  configuration first. [Upgrade instructions](installation_guide.md#upgrade-from-1x).
+- WebSocket clients must no longer put session tokens in the URL. Connect to
+  `/api/ws` using an `Authorization: Bearer` header (native clients), or offer
+  `['trishul-auth', token]` as browser WebSocket protocols. The server selects
+  only the public marker for this browser flow; a rejected session closes with
+  code 4001. Do not log authentication headers or the protocol offer.
+- Received-trap JSON downloads use `GET /api/traps/export` (authenticated).
+  Each file reflects one ordered database read, including retained history above
+  10,000 rows; later inserts and deletes cannot shift the download's pages.
+  Deploy the matching backend before the frontend. The UI validates the JSON
+  array before saving; unknown standalone `/api` routes return JSON 404.
+- `GET /api/traps` accepts up to 250 rows; the UI retains that whole live
+  window while presenting nonoverlapping 100-row pages. DELETE of a single
+  selected row can include `expected_at` to reject an outdated selection.
+  After a delete/clear, frames invalidate the bounded database window instead
+  of repopulating history with an already-deleted or reused ID. Notifications
+  without a stored ID remain inspectable separately (latest 10, live only).
+- The historical 1.4.1/2.0.0 comparison marks unsupported realtime metrics
+  explicitly, continues REST and compile measurements, and writes its reports
+  before exiting 2 (incomplete). A missing marker on a capable image is a
+  failed run (exit 1), not a historical exception. Exit 0 means complete.
+
+### Fixed
+- **Trap Console**: Page and pause state survive refresh, reconnect, deletion and concurrent arrivals. History preserves UTC and microsecond time order; trap deletion requests and confirmations stay bound to the originating operator session across tabs.
+- **Responsive shell and keyboard navigation**: Workspace names remain visible on phones without shrinking touch targets. Compact search is labeled, account actions support arrow keys, and Escape restores focus after closing menus, the drawer or the command palette.
+
+### Deferred
+- Remaining whole-app interactions and acceptance criteria: [UI follow-up backlog](reviews/v2.5.3-follow-up-ui-backlog.md).
+
+---
+
+## [2.5.2] - 2026-12-21
 
 Reliability, security hardening, and backend performance fixes covering issues #78–#85 and #87.
 
@@ -26,7 +67,7 @@ Reliability, security hardening, and backend performance fixes covering issues #
 
 ### Security
 - **SSRF Hardening (#81)**: Unwrapped IPv4-mapped IPv6 addresses in `_is_disallowed_ip()`, added `validate_remote_url()`, and enforced fail-closed DNS resolution (`fail_closed_on_dns_error=True`) before `HttpReader` fetches in `backend/app/services/bundles.py`.
-- **CSV, HTML & WS Token Hardening (#83)**: Neutralized formula-leading CSV cells (`=`, `+`, `-`, `@`, `\t`, `\r`) in both `backend/app/services/mibs_service.py` and `frontend/src/lib/workbench.ts`; escaped `APP_VERSION` with `html.escape()` in the placeholder HTML in `backend/app/main.py`; preferred `Authorization: Bearer` and `Sec-WebSocket-Protocol` headers over query-string tokens in `backend/app/api/routes/ws.py` (preserving query fallback for compatibility).
+- **CSV, HTML & WS Token Hardening (#83)**: Neutralized formula-leading CSV cells (`=`, `+`, `-`, `@`, `\t`, `\r`) in both `backend/app/services/mibs_service.py` and `frontend/src/lib/workbench.ts`; escaped `APP_VERSION` with `html.escape()` in the placeholder HTML in `backend/app/main.py`; preferred `Authorization: Bearer` and `Sec-WebSocket-Protocol` headers over query-string tokens in `backend/app/api/routes/ws.py` (2.5.2 retained query fallback; 2.5.3 removes it as described above).
 
 ### Performance
 - **Non-Blocking Event Loop I/O (#84)**: Offloaded trap event persistence (`backend/app/services/runtime.py`), trap delete/clear routes (`backend/app/api/routes/traps.py`), and simulator `os.fsync` disk writes (`backend/app/services/simulator_service.py`) via `asyncio.to_thread`.

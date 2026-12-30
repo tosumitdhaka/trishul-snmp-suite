@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from starlette.responses import StreamingResponse
 
 from app.core.deps import UserPrincipal, get_current_user
 from app.services import traps_service
@@ -207,7 +209,7 @@ async def set_resolve_mibs(
 @router.get("/traps")
 @router.get("/traps/")
 def list_traps(
-    limit: int = Query(100, ge=1, le=200),
+    limit: int = Query(100, ge=1, le=250),
     offset: int = Query(0, ge=0),
     user: UserPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
@@ -219,6 +221,19 @@ def list_traps(
         limit=limit,
         offset=offset,
     )
+
+
+@router.get("/traps/export")
+def export_traps(user: UserPrincipal = Depends(get_current_user)) -> StreamingResponse:
+    from app.core.config import get_settings
+
+    stream = traps_service.export_received_json(
+        state=get_state_store(), history_service=EventHistoryService(get_settings()),
+    )
+    return StreamingResponse(stream, media_type="application/json", headers={
+        "Content-Disposition": 'attachment; filename="received-traps.json"',
+        "Cache-Control": "no-store",
+    })
 
 
 @router.delete("/traps")
@@ -241,6 +256,7 @@ async def clear_traps(
 async def delete_trap_event(
     event_id: int,
     user: UserPrincipal = Depends(get_current_user),
+    expected_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Delete a single received trap (RCV-12)."""
     del user
@@ -250,8 +266,11 @@ async def delete_trap_event(
             traps_service.delete_event,
             history_service=EventHistoryService(settings),
             event_id=event_id,
+            expected_at=expected_at,
             runtime_service=rt,
         )
+    except traps_service.TrapChanged as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except TrapsError as exc:
         _traps_http(exc)
     await broadcast_stats(settings=settings)

@@ -200,3 +200,22 @@ def test_create_app_logs_only_debug_or_error_http_requests(isolated_db, monkeypa
 
     assert exceptions
     assert exceptions[-1].startswith("HTTP GET /api/healthz/ui failed after ")
+
+@pytest.mark.parametrize("unknown_path", ["/api", "/api/unknown/file", "/api/traps/export-old"])
+def test_spa_does_not_return_html_for_unmatched_api_path(monkeypatch, tmp_path, unknown_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.main import SPAStaticFiles
+
+    (tmp_path / "index.html").write_text("<html>SPA</html>")
+    app = FastAPI()
+    @app.get("/api/known")
+    def known():
+        return {"known": True}
+    app.mount("/", SPAStaticFiles(directory=str(tmp_path), html=True))
+    client = TestClient(app)
+    assert client.get("/api/known").json() == {"known": True}
+    assert client.get("/walker").text == "<html>SPA</html>"
+    response = client.get(unknown_path)
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Not Found"}

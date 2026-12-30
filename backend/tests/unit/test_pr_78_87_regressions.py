@@ -351,7 +351,7 @@ def test_csv_export_neutralizes_formula_injection(isolated_db, monkeypatch):
     assert "'-2+3" in text
 
 
-def test_ws_token_extraction_prefers_headers_over_query():
+def test_ws_token_extraction_prefers_headers_and_rejects_query():
     ws_bearer = SimpleNamespace(
         headers={"authorization": "Bearer hdr-tok"},
         query_params={"token": "query-tok"},
@@ -364,11 +364,17 @@ def test_ws_token_extraction_prefers_headers_over_query():
     )
     assert _extract_ws_token(ws_proto) == ("proto-tok", "bearer.proto-tok")
 
+    ws_subproto = SimpleNamespace(
+        headers={"sec-websocket-protocol": "trishul-auth, sub-tok"},
+        query_params={},
+    )
+    assert _extract_ws_token(ws_subproto) == ("sub-tok", "trishul-auth")
+
     ws_query = SimpleNamespace(
         headers={},
         query_params={"token": "query-tok"},
     )
-    assert _extract_ws_token(ws_query) == ("query-tok", None)
+    assert _extract_ws_token(ws_query) == (None, None)
 
 
 def test_placeholder_html_escapes_app_version(tmp_path, monkeypatch):

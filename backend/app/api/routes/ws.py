@@ -44,8 +44,10 @@ def _origin_allowed(websocket: WebSocket) -> bool:
 
 
 def _extract_ws_token(websocket: WebSocket) -> tuple[str | None, str | None]:
-    """Extract auth token preferring headers/subprotocol over query string.
+    """Extract auth token from Authorization header or Sec-WebSocket-Protocol.
 
+    Query-string ``?token=`` fallback is intentionally disallowed to prevent
+    token leakage via server access logs, browser history, and proxies.
     Returns ``(token, accepted_subprotocol)``.
     """
     headers = getattr(websocket, "headers", None) or {}
@@ -58,16 +60,15 @@ def _extract_ws_token(websocket: WebSocket) -> tuple[str | None, str | None]:
     protocol_header = str(headers.get("sec-websocket-protocol") or "").strip()
     if protocol_header:
         parts = [p.strip() for p in protocol_header.split(",") if p.strip()]
+        if len(parts) >= 2 and parts[0].lower() == "trishul-auth" and parts[1]:
+            return parts[1], parts[0]
         for part in parts:
             if part.lower().startswith("bearer."):
                 candidate = part[7:].strip()
                 if candidate:
                     return candidate, part
-        if len(parts) >= 2 and parts[0].lower() == "trishul-auth" and parts[1]:
-            return parts[1], parts[0]
 
-    query_token = websocket.query_params.get("token")
-    return (query_token if query_token else None), None
+    return None, None
 
 
 @router.websocket("/ws")
@@ -85,7 +86,12 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     )
     if not valid:
         if hasattr(websocket, "accept"):
-            await websocket.accept()
+            # Browsers reject the upgrade when their offered protocols receive no
+            # selection. Echo only the public marker, never a rejected credential.
+            if accepted_subprotocol and accepted_subprotocol.lower() == "trishul-auth":
+                await websocket.accept(subprotocol=accepted_subprotocol)
+            else:
+                await websocket.accept()
         await websocket.close(code=4001, reason=reason or "Unauthorized")
         return
 

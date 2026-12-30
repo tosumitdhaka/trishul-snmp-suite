@@ -1,9 +1,10 @@
 import React from 'react';
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkbenchProvider, useWorkbench } from './WorkbenchContext';
 import { telemetryStore } from './telemetryStore';
-import { configureApiBases, resetApiBases, setStoredSession } from '../lib/api';
+import { WorkbenchShell } from '../components/WorkbenchShell';
+import { api, configureApiBases, resetApiBases, setStoredSession } from '../lib/api';
 
 describe('WorkbenchContext confirm() & telemetry isolation', () => {
   beforeEach(() => {
@@ -14,7 +15,7 @@ describe('WorkbenchContext confirm() & telemetry isolation', () => {
       new Response(
         JSON.stringify({
           name: 'Trishul SNMP Suite',
-          version: '2.5.2',
+          version: '2.5.3',
           author: 'Test',
           description: 'Test suite',
         }),
@@ -27,6 +28,150 @@ describe('WorkbenchContext confirm() & telemetry isolation', () => {
     cleanup();
     resetApiBases();
     vi.restoreAllMocks();
+  });
+
+  it('focuses main without replacing a legacy workspace hash', async () => {
+    window.history.replaceState(null, '', '/#traps');
+    try {
+      render(<WorkbenchProvider><WorkbenchShell>Received traps</WorkbenchShell></WorkbenchProvider>);
+      fireEvent.click(screen.getByRole('link', { name: 'Skip to main content' }));
+      await act(async () => {});
+      expect(document.activeElement).toBe(screen.getByRole('main'));
+      expect(window.location.hash).toBe('#traps');
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
+  it('reconciles REST with paused live arrivals and invalidates stale snapshots after clear or logout', async () => {
+    setStoredSession('fixture-only', 'admin');
+    vi.spyOn(api, 'checkAuth').mockResolvedValue({ status: 'authenticated', user: 'admin' });
+    vi.spyOn(api, 'listReceivedTraps').mockResolvedValue({ data: [], total: 0 });
+    class Socket {
+      static instance: Socket;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onclose: ((ev: { code: number }) => void) | null = null;
+      close = vi.fn();
+      constructor() { Socket.instance = this; }
+    }
+    vi.stubGlobal('WebSocket', Socket);
+    let ctx!: ReturnType<typeof useWorkbench>;
+    const Harness = () => { ctx = useWorkbench(); return null; };
+    const row = (id: number) => ({ id, timestamp: '2026-12-01T00:00:00Z', varbinds: [] });
+    const receive = (id: number) => Socket.instance.onmessage?.({ data: JSON.stringify({ type: 'trap', trap: row(id) }) });
+    const ids = () => telemetryStore.getSnapshot().recentTraps.map(t => t.id);
+    try {
+      render(<WorkbenchProvider><Harness /></WorkbenchProvider>);
+      await waitFor(() => expect(Socket.instance).toBeDefined());
+      act(() => { ctx.beginTrapSnapshot()([row(2)]); });
+      act(() => ctx.setTrapsPaused(true));
+      const snap = ctx.beginTrapSnapshot();
+      act(() => { receive(5); receive(4); receive(5); snap([row(4), row(3), row(2)]); });
+      expect(ids()).toEqual([2]);
+      expect(ctx.bufferedTrapCount).toBe(3);
+      act(() => ctx.setTrapsPaused(false));
+      expect(ids()).toEqual([5, 4, 3, 2]);
+
+      const slowPage = ctx.beginTrapSnapshot();
+      act(() => {
+        // The most recent timestamp/ID arrives first. Older late messages must
+        // not evict it from the reconciliation window while REST is in flight.
+        Socket.instance.onmessage?.({ data: JSON.stringify({
+          type: 'trap', trap: { ...row(42), timestamp: '2026-12-02T00:00:00Z' },
+        }) });
+        for (let id = 500; id >= 240; id--) receive(id);
+        slowPage([row(2)]);
+      });
+      expect(ids()).toEqual([42, ...Array.from({ length: 249 }, (_, i) => 500 - i)]);
+      // A mutation is a persistence boundary, not a WebSocket receipt-time
+      // boundary. The same numeric id may now name a different stored event.
+      for (const [index, paused] of [true, false].entries()) {
+        const afterCommit = { ...row(2), source: 'post-commit' };
+        act(() => { ctx.beginTrapSnapshot()([row(2)]); ctx.setTrapsPaused(paused); });
+        const begin = ctx.beginTrapRemoval(index ? 2 : undefined);
+        act(() => Socket.instance.onmessage?.({ data: JSON.stringify({ type: 'trap', trap: afterCommit }) }));
+        let resolvePage!: (res: { data: typeof afterCommit[]; total: number }) => void;
+        vi.mocked(api.listReceivedTraps).mockImplementationOnce(() => new Promise(resolve => { resolvePage = resolve; }));
+        let reconciliation!: Promise<number | null>;
+        act(() => { reconciliation = begin.commit(); });
+        act(() => { receive(9); receive(2); }); // stale frames crossing a fresh read
+        await act(async () => {
+          resolvePage({ data: [afterCommit], total: 1 });
+          await reconciliation;
+        });
+        if (paused) {
+          expect(ids()).toEqual([]);
+          expect(ctx.bufferedTrapCount).toBe(1);
+          act(() => ctx.setTrapsPaused(false));
+        }
+        expect(ids()).toEqual([2]);
+        expect(telemetryStore.getSnapshot().recentTraps[0].source).toBe('post-commit');
+      }
+      // Bursts trigger at most one read plus one trailing read. No old
+      // payload may be visible, even transiently, while either read waits.
+      try {
+        // Let the previous tests' scheduled reconciliation settle.
+        vi.mocked(api.listReceivedTraps).mockResolvedValue({ data: [row(2)], total: 1 });
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
+        vi.useFakeTimers();
+        vi.mocked(api.listReceivedTraps).mockClear();
+        let complete!: (res: { data: ReturnType<typeof row>[]; total: number }) => void;
+        vi.mocked(api.listReceivedTraps).mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+        act(() => { for (let i = 0; i < 80; i++) receive(9); });
+        await act(async () => vi.advanceTimersByTimeAsync(500));
+        expect(api.listReceivedTraps).toHaveBeenCalledTimes(1);
+        act(() => { receive(9); receive(10); }); // only 10 is persisted
+        await act(async () => vi.advanceTimersByTimeAsync(1000));
+        expect(api.listReceivedTraps).toHaveBeenCalledTimes(1);
+        expect(ids()).toEqual([2]);
+        vi.mocked(api.listReceivedTraps).mockResolvedValue({ data: [row(10), row(2)], total: 2 });
+        await act(async () => { complete({ data: [row(2)], total: 1 }); });
+        await act(async () => vi.advanceTimersByTimeAsync(500));
+        expect(api.listReceivedTraps).toHaveBeenCalledTimes(2);
+        expect(ids()).toEqual([10, 2]);
+        vi.mocked(api.listReceivedTraps).mockResolvedValue({ data: [], total: 0 });
+      } finally { vi.useRealTimers(); }
+      act(() => {
+        Socket.instance.onmessage?.({ data: JSON.stringify({ type: 'trap', trap: { ...row(1), id: null } }) });
+        ctx.beginTrapSnapshot()([]);
+      });
+      expect(ids()).toEqual([null]); // live only, not erased by persisted reads
+      act(() => ctx.setTrapsPaused(true));
+      const stale = ctx.beginTrapSnapshot();
+      act(() => { receive(6); void ctx.beginTrapRemoval().commit(); stale([row(2)]); });
+      expect(ctx.bufferedTrapCount).toBe(0);
+      act(() => ctx.setTrapsPaused(false));
+      expect(ids()).toEqual([]);
+      act(() => ctx.setTrapsPaused(true));
+      act(() => receive(7));
+      const previousSession = ctx.beginTrapSnapshot();
+      const previousRemoval = ctx.beginTrapRemoval();
+      let confirmation!: Promise<boolean>;
+      act(() => { confirmation = ctx.confirm({ title: 'Clear traps?', message: 'Delete old history?' }); });
+      // Another tab may replace the shared credential before this tab even
+      // receives its storage event. A stale confirmation must not adopt it.
+      setStoredSession('replacement-fixture', 'replacement');
+      const clear = vi.spyOn(api, 'clearReceivedTraps');
+      expect(previousRemoval.isCurrent()).toBe(false);
+      await expect(previousRemoval.remove()).rejects.toThrow('Session changed');
+      act(() => ctx.resolveConfirm(true));
+      await expect(confirmation).resolves.toBe(false);
+      expect(clear).not.toHaveBeenCalled();
+      setStoredSession('fixture-only', 'admin');
+      act(() => { confirmation = ctx.confirm({ title: 'Clear traps?', message: 'Delete old history?' }); });
+      act(() => Socket.instance.onclose?.({ code: 4001 }));
+      expect(ctx.authenticated).toBe(false);
+      await expect(confirmation).resolves.toBe(false);
+      expect(ctx.confirmState).toBeNull();
+      vi.spyOn(api, 'login').mockResolvedValue({ status: 'ok', token: 'new-fixture', username: 'second' });
+      await act(async () => { await ctx.login('second', 'fixture'); });
+      expect(ctx.authenticated).toBe(true);
+      expect(previousRemoval.isCurrent()).toBe(false);
+      expect(ctx.trapsPaused).toBe(false);
+      expect(ctx.bufferedTrapCount).toBe(0);
+      act(() => { ctx.beginTrapSnapshot()([row(8)]); previousSession([row(7)]); void previousRemoval.commit(); });
+      expect(ids()).toEqual([8]);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it('resolves an existing pending confirm() with false when a second confirm() overwrites it', async () => {
@@ -294,8 +439,10 @@ describe('WorkbenchContext confirm() & telemetry isolation', () => {
       onclose: ((ev: { code: number }) => void) | null = null;
       onerror: (() => void) | null = null;
       url: string;
-      constructor(url: string) {
+      protocols?: string | string[];
+      constructor(url: string, protocols?: string | string[]) {
         this.url = url;
+        this.protocols = protocols;
         MockWebSocket.instances.push(this);
       }
       send = vi.fn();
@@ -331,8 +478,9 @@ describe('WorkbenchContext confirm() & telemetry isolation', () => {
 
       const expectedProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       expect(MockWebSocket.instances[0].url).toBe(
-        `${expectedProto}//${window.location.host}/api/apps/core/ws?token=custom-core-token`
+        `${expectedProto}//${window.location.host}/api/apps/core/ws`
       );
+      expect(MockWebSocket.instances[0].protocols).toEqual(['trishul-auth', 'custom-core-token']);
     } finally {
       vi.stubGlobal('WebSocket', origWs);
     }
