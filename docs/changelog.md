@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## 2.5.3 — planned for 2026-12-30 (UTC)
+## 2.5.3 — planned for 2026-12-31 (UTC)
 
 [Compare the candidate source with v2.5.2](https://github.com/tosumitdhaka/trishul-snmp-suite/compare/v2.5.2...fb50d140bb65a284b1a275e9f11c696445f079bd).
 The date is the planned release date, not confirmation of a tag or published image.
