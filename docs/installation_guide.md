@@ -1,9 +1,9 @@
 # Installation Guide
 
-This guide covers the published stable `2.5.2` (as of 2026-12-30) and
-the `2.5.3` release candidate in this checkout. A merge does not publish the
-candidate; use the published image or build locally until the new version tag
-has completed its release workflow.
+This guide covers the published stable [`2.5.3`](https://github.com/tosumitdhaka/trishul-snmp-suite/releases/tag/v2.5.3)
+(released 2026-12-31 UTC) and local source builds. A merge alone does not publish
+a new image; use a published version or build locally until the matching version
+tag has completed its release workflow.
 
 ## What Gets Installed
 
@@ -39,7 +39,7 @@ From a local checkout:
 What it does:
 
 - pulls the published image
-- defaults to the latest published version tag, not the latest commit on `main`; use `up-local` to run an unreleased checkout
+- defaults to the published `:latest` image alias, not the latest commit on `main`; use `up-local` to run an unreleased checkout
 - creates the data volume if needed
 - preserves legacy data volumes for rollback
 - starts the merged application container
@@ -54,7 +54,7 @@ The current installer also accepts explicit platform and image overrides:
 
 ```bash
 ./install-trishul-snmp-suite.sh up --platform linux/arm64
-./install-trishul-snmp-suite.sh up --image ghcr.io/tosumitdhaka/trishul-snmp-suite:2.5.2
+./install-trishul-snmp-suite.sh up --image ghcr.io/tosumitdhaka/trishul-snmp-suite:2.5.3
 ./install-trishul-snmp-suite.sh up-local --platform linux/amd64 --image trishul-snmp-suite-local:test
 ```
 
@@ -99,11 +99,10 @@ Useful companion commands:
 ## Docker Compose Path
 
 Compose's default tag in this checkout follows the **source version**, not the
-last published image. While `2.5.3` is unpublished, select the existing
-stable image explicitly:
+last published image. Pin the published `2.5.3` version explicitly:
 
 ```bash
-APP_VERSION=2.5.2 docker compose up -d
+APP_VERSION=2.5.3 docker compose up -d
 docker compose logs -f app
 docker compose down
 ```
@@ -112,24 +111,24 @@ This assumes no `TRISHUL_IMAGE` override in your environment or `.env`.
 If overriding the image, pin **both** values together:
 
 ```bash
-APP_VERSION=2.5.2 TRISHUL_IMAGE=ghcr.io/tosumitdhaka/trishul-snmp-suite:2.5.2 docker compose up -d
+APP_VERSION=2.5.3 TRISHUL_IMAGE=ghcr.io/tosumitdhaka/trishul-snmp-suite:2.5.3 docker compose up -d
 ```
 
 `TRISHUL_IMAGE` alone changes only the image; Compose separately passes
 `APP_VERSION` into the container, so mismatched values would mislabel the app.
-Use `./install-trishul-snmp-suite.sh up-local` for the candidate before
-publication. Alternatively build a candidate image locally and select both
-matching values (on a disposable release-validation host):
+Use `./install-trishul-snmp-suite.sh up-local` to build and run the source
+checkout. Alternatively build the local image and select both matching values
+(on a disposable validation host; use the source version of that checkout):
 
 ```bash
 docker build -t trishul-snmp-suite-local:2.5.3 .
 APP_VERSION=2.5.3 TRISHUL_IMAGE=trishul-snmp-suite-local:2.5.3 docker compose up -d
 ```
 
-Only **after** a successful matching version-tag release has published the
-candidate would `APP_VERSION=2.5.3 docker compose up -d` select its public image
-(with no image override). Check the image's published tag before changing the
-pin. For candidate release validation, prefer the installer over Compose.
+If a future source version is not yet published, keep the explicit stable pin
+for published deployments and use a local build for validating that checkout.
+Check the image's published tag before changing the pin. For candidate release
+validation, prefer the installer over Compose.
 
 ## Logs
 

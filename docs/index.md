@@ -1,9 +1,9 @@
 # Documentation
 
 This is the canonical documentation set for Trishul SNMP Suite. This checkout
-targets `2.5.3`; the published stable release as of 2026-12-30 is `2.5.2`.
-See the [Installation Guide](installation_guide.md) to choose the matching image
-or a local candidate build.
+targets the published stable release [`2.5.3`](https://github.com/tosumitdhaka/trishul-snmp-suite/releases/tag/v2.5.3)
+(released 2026-12-31 UTC). See the [Installation Guide](installation_guide.md)
+to choose the matching published image or a local source build.
 The shipped operator surface is the React 19 / TypeScript workbench in `frontend/`:
 `Overview`, `Simulator`, `Walk & Parse`, `Traps`, `MIB Browser`,
 `MIB Manager`, and `Settings`.

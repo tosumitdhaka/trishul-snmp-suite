@@ -142,9 +142,15 @@ For release-facing backend changes, also run:
 
 The [Installation Guide](installation_guide.md#docker-compose-path) explains
 how to pair Compose's published image tag with its runtime version. The defaults
-follow the source version, which may not be published yet. Use
-`./install-trishul-snmp-suite.sh up-local` to build and run the current checkout;
-the installer is the canonical operator and release-validation path.
+follow the source version, which may not be published yet. For the published
+`2.5.3` image, keep the image tag and runtime version aligned:
+
+```bash
+APP_VERSION=2.5.3 TRISHUL_IMAGE=ghcr.io/tosumitdhaka/trishul-snmp-suite:2.5.3 docker compose up -d
+```
+
+Use `./install-trishul-snmp-suite.sh up-local` to build and run the current
+checkout; the installer is the canonical operator and release-validation path.
 
 ## Related Docs
 
