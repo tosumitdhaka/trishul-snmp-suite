@@ -9,10 +9,9 @@ status and [issue_tracker.md](issue_tracker.md) for slice and backlog tracking.
 
 ## Current Delivery State
 
-The published stable release as of 2026-12-30 is
-[`2.5.2`](https://github.com/tosumitdhaka/trishul-snmp-suite/releases/tag/v2.5.2).
-This checkout targets `2.5.3`, which remains unpublished until its matching tag
-completes the release workflow. See the
+The published stable release is
+[`2.5.3`](https://github.com/tosumitdhaka/trishul-snmp-suite/releases/tag/v2.5.3) (released 2026-12-31 UTC).
+See the
 [latest published release](https://github.com/tosumitdhaka/trishul-snmp-suite/releases/latest)
 for the current shipped version. The initial `2.0.0` implementation slices
 `S0` through `S13` remain `Done`.

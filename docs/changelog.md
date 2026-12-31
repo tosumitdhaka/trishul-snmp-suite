@@ -2,18 +2,17 @@
 
 All notable changes to Trishul SNMP Suite will be documented in this file.
 
-The latest published stable version is [2.5.2](https://github.com/tosumitdhaka/trishul-snmp-suite/releases/tag/v2.5.2).
-The 2.5.3 candidate below is not a published release. Older entries are historical.
+The latest published stable version is [2.5.3](https://github.com/tosumitdhaka/trishul-snmp-suite/releases/tag/v2.5.3).
+Older entries are historical.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## 2.5.3 — planned for 2026-12-31 (UTC)
+## [2.5.3] - 2026-12-31
 
-[Compare the candidate source with v2.5.2](https://github.com/tosumitdhaka/trishul-snmp-suite/compare/v2.5.2...fb50d140bb65a284b1a275e9f11c696445f079bd).
-The date is the planned release date, not confirmation of a tag or published image.
+[Release](https://github.com/tosumitdhaka/trishul-snmp-suite/releases/tag/v2.5.3) · [Compare v2.5.2...v2.5.3](https://github.com/tosumitdhaka/trishul-snmp-suite/compare/v2.5.2...v2.5.3).
 
 ### Delivery
 - Merging no longer publishes a GHCR image. Only a new, matching stable tag
@@ -53,7 +52,8 @@ The date is the planned release date, not confirmation of a tag or published ima
 
 ### Release verification
 - The [installed-candidate check](https://github.com/tosumitdhaka/trishul-snmp-suite/actions/runs/52763003289/job/163308255911) passed all nine operator flows in a real browser and local runtime, including loopback UDP and an authenticated WebSocket. The source installer and a clean pull from a private test registry started the same candidate image. Backed-up test volumes confirmed that migration preserves the old volume, copies nested and hidden files into an empty target, and leaves a nonempty target untouched.
-- That preflight tested commit `41f420b5`; the [merged candidate](https://github.com/tosumitdhaka/trishul-snmp-suite/commit/fb50d140bb65a284b1a275e9f11c696445f079bd) has the identical Git tree and [passed ordinary CI](https://github.com/tosumitdhaka/trishul-snmp-suite/actions/runs/52763678422). These are automated checks on disposable data, not a human sign-off or verification of a published image.
+- That preflight tested commit `41f420b5`; the [merged candidate](https://github.com/tosumitdhaka/trishul-snmp-suite/commit/fb50d140bb65a284b1a275e9f11c696445f079bd) has the identical Git tree and [passed ordinary CI](https://github.com/tosumitdhaka/trishul-snmp-suite/actions/runs/52763678422). The preflight was automated and used disposable data, not human sign-off or a published image.
+- The [published-image smoke](https://github.com/tosumitdhaka/trishul-snmp-suite/actions/runs/52931361049/job/163874742613) pulled and installed the immutable GHCR `2.5.3` image (`sha256:6e6c3b74e40eddec3a27245c9ed49203d66e84d4553075bea4b402e31e4cf768`). The installed amd64 runtime reported v2.5.3 in the API, shell and Settings, and all nine real workflows passed. The version and `latest` aliases matched, including both platform manifests; arm64 was manifest-checked, not runtime-tested. These were automated checks on a disposable host, not a human sign-off.
 
 ### Deferred
 - Remaining whole-app interactions and acceptance criteria: [UI follow-up backlog](reviews/v2.5.3-follow-up-ui-backlog.md).
@@ -713,6 +713,7 @@ Closes the full 151-finding end-to-end review (backend-to-frontend, code-to-UI/U
 
 ---
 
+[2.5.3]: https://github.com/tosumitdhaka/trishul-snmp-suite/compare/v2.5.2...v2.5.3
 [2.5.1]: https://github.com/tosumitdhaka/trishul-snmp-suite/compare/v2.5.0...v2.5.1
 [2.5.0]: https://github.com/tosumitdhaka/trishul-snmp-suite/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/tosumitdhaka/trishul-snmp-suite/compare/v2.3.0...v2.4.0
