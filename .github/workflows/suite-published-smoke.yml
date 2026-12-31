@@ -1,0 +1,317 @@
+name: Suite v2.5.3 published artifact smoke
+
+# Dedicated evidence-only PR; use the released image, not a source rebuild.
+# No registry writes, credentials, deployment outside this disposable VM,
+# workflow_dispatch, or pull_request_target.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: suite-v253-published-smoke-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  published-smoke:
+    if: >-
+      github.repository == 'tosumitdhaka/trishul-snmp-suite' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'qa/suite-v2.5.3-published-smoke' &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.base.sha == '5f10ba1487c88a74b2a15855b0eaac63f56518b4'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CANDIDATE_SHA: 5f10ba1487c88a74b2a15855b0eaac63f56518b4
+      SMOKE_SHA: ${{ github.event.pull_request.head.sha }}
+      VERSION: '2.5.3'
+      IMAGE_DIGEST: 'sha256:6e6c3b74e40eddec3a27245c9ed49203d66e84d4553075bea4b402e31e4cf768'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact tagged source and isolated runner scope
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_EVENT_NAME" = pull_request
+          test "$GITHUB_REPOSITORY" = tosumitdhaka/trishul-snmp-suite
+          test "$GITHUB_HEAD_REF" = qa/suite-v2.5.3-published-smoke
+          test "$(git rev-parse HEAD)" = "$SMOKE_SHA"
+          test -z "$(git status --porcelain)"
+          test ! -e .env
+          git merge-base --is-ancestor "$CANDIDATE_SHA" HEAD
+          test "$(git rev-list --count --merges "$CANDIDATE_SHA"..HEAD)" = 0
+          workflow='.github/workflows/suite-published-smoke.yml'
+          test "$(git diff --name-only "$CANDIDATE_SHA"..HEAD)" = "$workflow"
+          test "$(git log --format= --name-only "$CANDIDATE_SHA"..HEAD | sed '/^$/d' | sort -u)" = "$workflow"
+          test "$(git cat-file -t "refs/tags/v$VERSION")" = tag
+          test "$(git rev-parse "refs/tags/v$VERSION^{}")" = "$CANDIDATE_SHA"
+          test "$(git ls-remote --tags origin "refs/tags/v$VERSION^{}" | cut -f1)" = "$CANDIDATE_SHA"
+          test -z "${DOCKER_HOST-}${DOCKER_CONTEXT-}"
+          test -S /var/run/docker.sock
+          test "$(uname -m)" = x86_64
+          docker info --format '{{.ServerVersion}} {{.Driver}}'
+          echo "Published tag v$VERSION -> $CANDIDATE_SHA; evidence-only head $SMOKE_SHA"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify immutable public image index and both version aliases
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/suite-release-refs.py" <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import sys
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+
+          REPO = "tosumitdhaka/trishul-snmp-suite"
+          VERSION = os.environ["VERSION"]
+          ACCEPT = ", ".join([
+              "application/vnd.oci.image.index.v1+json",
+              "application/vnd.docker.distribution.manifest.list.v2+json",
+              "application/vnd.oci.image.manifest.v1+json",
+              "application/vnd.docker.distribution.manifest.v2+json",
+          ])
+
+          def digest(value):
+              assert re.fullmatch(r"sha256:[0-9a-f]{64}", value), value
+              return value
+
+          def manifest(reference, expected):
+              digest(expected)
+              query = urlencode({"service": "ghcr.io", "scope": f"repository:{REPO}:pull"})
+              # Anonymous public-pull token only; never printed or persisted.
+              with urlopen("https://ghcr.io/token?" + query, timeout=60) as response:
+                  token = json.load(response)["token"]
+              request = Request(
+                  f"https://ghcr.io/v2/{REPO}/manifests/{reference}",
+                  headers={"Accept": ACCEPT, "Authorization": f"Bearer {token}"},
+              )
+              with urlopen(request, timeout=60) as response:
+                  raw = response.read()
+                  declared = response.headers.get("Docker-Content-Digest")
+              assert "sha256:" + hashlib.sha256(raw).hexdigest() == expected, reference
+              assert declared in (None, expected), (reference, declared)
+              return json.loads(raw)
+
+          index_digest = digest(os.environ["IMAGE_DIGEST"])
+          index = manifest(index_digest, index_digest)
+          manifest(VERSION, index_digest)
+          manifest("latest", index_digest)
+          platforms = {}
+          for arch in ("amd64", "arm64"):
+              children = [
+                  item for item in index["manifests"]
+                  if item.get("platform", {}).get("os") == "linux"
+                  and item.get("platform", {}).get("architecture") == arch
+              ]
+              assert len(children) == 1, arch
+              child_digest = digest(children[0]["digest"])
+              child = manifest(child_digest, child_digest)
+              platforms[arch] = {
+                  "manifest": child_digest,
+                  "config": digest(child["config"]["digest"]),
+              }
+          record = {"index": index_digest, "platforms": platforms}
+          print(f"{REPO}:{VERSION} and :latest -> {record}")
+          with open(sys.argv[1], "w") as output:
+              json.dump(record, output, sort_keys=True, indent=2)
+          PY
+          python "$RUNNER_TEMP/suite-release-refs.py" "$RUNNER_TEMP/suite-release-expected.json"
+      - name: Set up only the exact browser test dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install playwright==1.55.0
+          python -m playwright install --with-deps chromium
+      - name: Clean installer pull of the published image and actual operator smoke
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -z "$(git status --porcelain)"
+          test ! -e .env
+          app=trishul-snmp-suite
+          legacy=trishul-snmp-data
+          target=trishul-snmp-suite-data
+          ref="ghcr.io/tosumitdhaka/trishul-snmp-suite:$VERSION@$IMAGE_DIGEST"
+          log="$RUNNER_TEMP/suite-published-installer.log"
+          evidence="$RUNNER_TEMP/suite-published-evidence"
+          mkdir -m 700 "$evidence"
+          # The vendor installer uses fixed resource names; fail closed before
+          # arming cleanup unless this disposable host has none of them.
+          for name in "$app" trishul-snmp-backend trishul-snmp-frontend; do
+            if docker container inspect "$name" >/dev/null 2>&1; then echo "Unexpected preexisting container: $name"; exit 1; fi
+          done
+          for vol in "$legacy" "$target"; do
+            if docker volume inspect "$vol" >/dev/null 2>&1; then echo "Unexpected preexisting volume: $vol"; exit 1; fi
+          done
+          if docker image inspect "$ref" >/dev/null 2>&1; then echo 'Published reference unexpectedly cached'; exit 1; fi
+          uplink=$(ip -4 route show default | awk 'NR==1 {print $5}')
+          [[ -n "$uplink" ]]
+          marker="suite-v253-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
+          # The actual installer publishes host ports. Permit the runner's
+          # loopback UI and the container's own loopback UDP fixtures only:
+          # block new ingress and egress through the external interface.
+          # These scoped firewall entries and named resources live solely on
+          # this disposable VM; preserve all unrelated rules/resources.
+          firewall() {
+            local operation="$1" family="$2"
+            local proto ports direction
+            for rule in 'tcp 8980' 'udp 1061,1162'; do
+              read -r proto ports <<< "$rule"
+              if [[ "$operation" == add ]]; then
+                sudo "$family" -I INPUT 1 -i "$uplink" -p "$proto" -m multiport --dports "$ports" -m comment --comment "$marker" -j DROP
+              elif sudo "$family" -C INPUT -i "$uplink" -p "$proto" -m multiport --dports "$ports" -m comment --comment "$marker" -j DROP >/dev/null 2>&1; then
+                sudo "$family" -D INPUT -i "$uplink" -p "$proto" -m multiport --dports "$ports" -m comment --comment "$marker" -j DROP || return 1
+              fi
+            done
+            for direction in -i -o; do
+              if [[ "$operation" == add ]]; then
+                sudo "$family" -I FORWARD 1 "$direction" "$uplink" -m conntrack --ctstate NEW -m comment --comment "$marker" -j DROP
+              elif sudo "$family" -C FORWARD "$direction" "$uplink" -m conntrack --ctstate NEW -m comment --comment "$marker" -j DROP >/dev/null 2>&1; then
+                sudo "$family" -D FORWARD "$direction" "$uplink" -m conntrack --ctstate NEW -m comment --comment "$marker" -j DROP || return 1
+              fi
+            done
+          }
+          cleanup() {
+            rc=$?
+            trap - EXIT INT TERM
+            set +e
+            if (( rc != 0 )); then
+              # No environment, credentials, app logs, private data, or DB dump.
+              docker inspect -f 'published container state={{.State.Status}} exit={{.State.ExitCode}}' "$app" 2>/dev/null
+            fi
+            if docker container inspect "$app" >/dev/null 2>&1; then docker rm -fv "$app" >/dev/null || rc=1; fi
+            if docker volume inspect "$target" >/dev/null 2>&1; then docker volume rm "$target" >/dev/null || rc=1; fi
+            if docker container inspect "$app" >/dev/null 2>&1; then
+              rc=1
+              echo 'Retaining local firewall until disposable VM teardown: container cleanup failed.'
+            else
+              # Remove only this job's explicitly marked firewall entries.
+              for family in iptables ip6tables; do firewall remove "$family" || rc=1; done
+            fi
+            if docker volume inspect "$target" >/dev/null 2>&1; then rc=1; fi
+            echo "Disposable installer container, volume and firewall cleanup checked (exit $rc)."
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          for family in iptables ip6tables; do firewall add "$family"; done
+
+          # The installer must perform the real public pull, not use a cached
+          # image or build from checkout. No GHCR login/password/token supplied;
+          # stdin closed so any anonymous pull failure fails closed.
+          if ! (unset GHCR_TOKEN TRISHUL_IMAGE TRISHUL_DOCKER_PLATFORM DOCKER_PLATFORM APP_VERSION FRONTEND_PORT BACKEND_PORT
+            export TRISHUL_IMAGE_SOURCE=ghcr APP_PORT=8980 BACKEND_PORT=none SNMP_PORT=1061 TRAP_PORT=1162
+            bash install-trishul-snmp-suite.sh up --image "$ref" --platform linux/amd64 </dev/null
+          ) >"$log" 2>&1; then
+            # Print bounded installer/daemon failures only, not the full output.
+            grep -Ei '^ERROR:|^Error response from daemon:|^docker: |timed out$' "$log" | tail -n 8 || true
+            echo 'Published image installer up failed'; exit 1
+          fi
+          config="$(python -c 'import json,os; print(json.load(open(os.environ["RUNNER_TEMP"]+"/suite-release-expected.json"))["platforms"]["amd64"]["config"])')"
+          test "$(docker image inspect -f '{{.Id}}' "$ref")" = "$config"
+          test "$(docker image inspect -f '{{.Architecture}}/{{.Os}}' "$ref")" = amd64/linux
+          test "$(docker inspect -f '{{.Image}}' "$app")" = "$config"
+          test "$(docker inspect -f '{{.Config.Image}}' "$app")" = "$ref"
+          test "$(docker exec "$app" id -u)" = 10001
+          docker volume inspect "$target" -f '{{.Name}}' | grep -Fx "$target"
+          echo "PASS clean installer up, actual published config $config, immutable ref $ref"
+          python - <<'PY'
+          import json, os, urllib.request
+          for path in ("/api/meta", "/api/health"):
+              with urllib.request.urlopen("http://127.0.0.1:8980" + path, timeout=10) as response:
+                  data = json.load(response)
+                  assert response.status == 200 and data["version"] == os.environ["VERSION"]
+                  if path.endswith("health"):
+                      assert data["status"] == "ok"
+          print("PASS installed published /api/meta and /api/health exact release version")
+          PY
+
+          # Independently prove both actual UI version surfaces, not a global
+          # locator which could accidentally match only the shell. Only safe
+          # version/metadata crops are saved; never screenshot login/credentials.
+          python - <<'PY'
+          import asyncio
+          import os
+          import re
+          import sys
+          from pathlib import Path
+          from playwright.async_api import async_playwright, expect
+
+          sys.path.insert(0, "scripts")
+          from pr89_browser_smoke import URL, navigate, sign_in, sign_out
+
+          async def main():
+              version = os.environ["VERSION"]
+              evidence = Path(os.environ["RUNNER_TEMP"]) / "suite-published-evidence"
+              async with async_playwright() as pw:
+                  browser = await pw.chromium.launch(args=["--no-sandbox"])
+                  try:
+                      page = await browser.new_page(viewport={"width": 1440, "height": 900})
+                      page.set_default_timeout(60000)
+                      await page.goto(URL, wait_until="domcontentloaded")
+                      await sign_in(page, "admin123")
+                      rail = page.locator('aside[aria-label="Primary workspaces"]')
+                      brand = rail.get_by_role("button", name="Trishul Overview")
+                      if await rail.get_attribute("data-expanded") != "true":
+                          await rail.get_by_role("button", name="Expand sidebar").click()
+                      await expect(rail).to_have_attribute("data-expanded", "true")
+                      await expect(brand).to_have_attribute("title", f"Trishul SNMP Suite v{version}")
+                      await expect(brand.get_by_text(f"v{version}", exact=True)).to_be_visible()
+                      await brand.screenshot(path=str(evidence / "shell-version.png"))
+                      await navigate(page, "settings", "Settings")
+                      await page.get_by_role("button", name=re.compile("Maintenance & About")).click()
+                      card = page.locator("section").filter(has=page.get_by_text("Workbench Runtime", exact=True))
+                      await expect(card).to_have_count(1)
+                      await expect(card.get_by_text(f"v{version}", exact=True)).to_be_visible()
+                      await card.screenshot(path=str(evidence / "settings-version.png"))
+                      await sign_out(page)
+                      print("PASS rendered shell brand and scoped Settings Workbench Runtime version")
+                  finally:
+                      await browser.close()
+
+          try:
+              asyncio.run(main())
+          except Exception as exc:
+              # No Playwright request headers or browser auth data in output.
+              print(f"FAIL published version UI: {type(exc).__name__}")
+              raise SystemExit(1) from None
+          PY
+
+          # The exact tagged nine-flow harness runs against this real installed
+          # image, not fixtures/interceptions. Real SNMP/trap targets are the
+          # container's own loopback. It asserts external MIB auto-fetch off.
+          python scripts/pr89_browser_smoke.py
+          test -z "$(git status --porcelain)"
+          echo 'PASS 9/9 published image real operator workflows; no human sign-off claimed'
+      - name: Recheck annotated tag, published version and latest after runtime smoke
+        run: |
+          set -euo pipefail
+          test "$(git ls-remote --tags origin "refs/tags/v$VERSION^{}" | cut -f1)" = "$CANDIDATE_SHA"
+          python "$RUNNER_TEMP/suite-release-refs.py" "$RUNNER_TEMP/suite-release-after.json"
+          cmp "$RUNNER_TEMP/suite-release-expected.json" "$RUNNER_TEMP/suite-release-after.json"
+          echo 'Published Suite artifact smoke PASS; amd64 actual runtime, arm64 manifest only'
+      - name: Attach version-only screenshot crops and verified image digests
+        uses: actions/upload-artifact@v4
+        with:
+          name: suite-v253-published-evidence-${{ github.event.pull_request.head.sha }}
+          path: |
+            ${{ runner.temp }}/suite-published-evidence/shell-version.png
+            ${{ runner.temp }}/suite-published-evidence/settings-version.png
+            ${{ runner.temp }}/suite-release-expected.json
+          if-no-files-found: error
+          retention-days: 14
